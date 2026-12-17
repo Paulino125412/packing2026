@@ -516,33 +516,51 @@ export default function App() {
         });
         unsubs.push(unsubArticles);
 
-        const unsubPackingLists = onSnapshot(collection(db, 'packinglists'), (snapshot) => {
-          const list: PackingList[] = [];
-          snapshot.forEach(doc => list.push({ ...doc.data(), id: doc.id } as PackingList));
-          setPackingLists(list);
-        }, (error: any) => {
-          console.error("Firestore Packinglists error:", error);
-          if (error?.code === 'permission-denied') {
-            if (isAdmin) {
-              setPackingLists(getLocalStorageCollection('packinglists'));
-            } else {
-              triggerFallback("Packinglists Permission Denied / Error");
-            }
-          }
-        });
-        unsubs.push(unsubPackingLists);
+        const canReadPL =
+          isAdmin ||
+          hasPermission('packingListHistory') ||
+          hasPermission('packingListCreate') ||
+          hasPermission('packingListPrint') ||
+          hasPermission('packingListExport') ||
+          hasPermission('packingListCancel');
 
-        const unsubSalesOrders = onSnapshot(collection(db, 'sales_orders'), (snapshot) => {
-          const list: SalesOrder[] = [];
-          snapshot.forEach(doc => list.push({ ...doc.data(), id: doc.id } as SalesOrder));
-          setSalesOrders(list);
-        }, (error: any) => {
-          console.error("Firestore SalesOrders error:", error);
-          if (error?.code === 'permission-denied') {
-            setSalesOrders(getLocalStorageCollection('sales_orders'));
-          }
-        });
-        unsubs.push(unsubSalesOrders);
+        if (canReadPL) {
+          const unsubPackingLists = onSnapshot(collection(db, 'packinglists'), (snapshot) => {
+            const list: PackingList[] = [];
+            snapshot.forEach(doc => list.push({ ...doc.data(), id: doc.id } as PackingList));
+            setPackingLists(list);
+          }, (error: any) => {
+            console.error("Firestore Packinglists error:", error);
+            if (error?.code === 'permission-denied') {
+              setPackingLists(getLocalStorageCollection('packinglists'));
+            }
+          });
+          unsubs.push(unsubPackingLists);
+        } else {
+          setPackingLists([]);
+        }
+
+        const canReadSO =
+          isAdmin ||
+          hasPermission('salesOrdersView') ||
+          hasPermission('salesOrdersCreate') ||
+          hasPermission('salesOrdersPrint');
+
+        if (canReadSO) {
+          const unsubSalesOrders = onSnapshot(collection(db, 'sales_orders'), (snapshot) => {
+            const list: SalesOrder[] = [];
+            snapshot.forEach(doc => list.push({ ...doc.data(), id: doc.id } as SalesOrder));
+            setSalesOrders(list);
+          }, (error: any) => {
+            console.error("Firestore SalesOrders error:", error);
+            if (error?.code === 'permission-denied') {
+              setSalesOrders(getLocalStorageCollection('sales_orders'));
+            }
+          });
+          unsubs.push(unsubSalesOrders);
+        } else {
+          setSalesOrders([]);
+        }
 
         // If we reach here successfully and didn't trigger fallback yet
         if (!fallbackTriggered) {
@@ -565,11 +583,27 @@ export default function App() {
         try { unsub(); } catch(e) {}
       });
     };
-  }, [currentUser?.id, listenerRefreshKey, isLocal]);
+  }, [currentUser?.id, currentUser?.role, JSON.stringify(currentUser?.permissions), listenerRefreshKey, isLocal]);
 
   // Separate independent effect for Inventory collection with limit
   useEffect(() => {
     if (!currentUser || getLocalMode?.() || isLocal) return;
+    const canReadInv =
+      isAdmin ||
+      hasPermission('inventoryView') ||
+      hasPermission('inventoryAdd') ||
+      hasPermission('inventoryBulkImport') ||
+      hasPermission('inventoryAdjust') ||
+      hasPermission('inventoryDelete') ||
+      hasPermission('packingListCreate') ||
+      hasPermission('packingListCancel') ||
+      hasPermission('manageArticles') ||
+      hasPermission('manageProviders');
+    if (!canReadInv) {
+      setInventory([]);
+      setInventoryHasMore(false);
+      return;
+    }
     const unsubInventory = onSnapshot(
       query(collection(db, 'inventory'), orderBy('createdAt', 'desc'), limit(inventoryLimit)),
       (snapshot) => {
@@ -588,7 +622,7 @@ export default function App() {
       }
     );
     return () => unsubInventory();
-  }, [currentUser?.id, inventoryLimit, isLocal, listenerRefreshKey]);
+  }, [currentUser?.id, currentUser?.role, JSON.stringify(currentUser?.permissions), inventoryLimit, isLocal, listenerRefreshKey]);
 
   // Refresh helper (mostly handled by onSnapshot, but triggers full check)
   const handleForceRefresh = async () => {

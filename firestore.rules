@@ -1,22 +1,133 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isAdmin() {
-      return isSignedIn() && (
-        request.auth.token.admin == true ||
-        request.auth.token.email == 'paulcalebfs123@gmail.com' ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
-      );
+    function isOwnerEmail() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'paulcalebfs123@gmail.com';
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Reloj centralizado (request.time en producción; parametrizable en pruebas de emulador).
+    function currentTime() {
+      return request.time;
+    }
+
+    // Horario laboral: 06:00 a 19:59 America/Lima (UTC-5 constante, sin DST: -18,000,000 ms).
+    function withinWorkingHours() {
+      return timestamp.value(currentTime().toMillis() - 18000000).hours() >= 6 &&
+             timestamp.value(currentTime().toMillis() - 18000000).hours() < 20;
+    }
+
+    function userPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserDoc() {
+      return exists(userPath());
+    }
+
+    function getUserDoc() {
+      return get(userPath());
+    }
+
+    function isActiveDoc(docSnap) {
+      return docSnap != null &&
+        'status' in docSnap.data &&
+        docSnap.data.status == 'active';
+    }
+
+    // Administrador: correo dueño, claim admin=true (sin perfil deshabilitado), o perfil activo con rol 'admin' o 'superadmin'.
+    function isAdmin() {
+      return isSignedIn() && (
+        isOwnerEmail() ||
+        ('admin' in request.auth.token && request.auth.token.admin == true && (!hasUserDoc() || isActiveDoc(getUserDoc()))) ||
+        (hasUserDoc() && isActiveDoc(getUserDoc()) && 'role' in getUserDoc().data && getUserDoc().data.role in ['admin', 'superadmin'])
+      );
+    }
+
+    // Usuario estándar activo dentro del horario laboral permitido.
+    function isActiveStandardUser() {
+      return isSignedIn() &&
+        withinWorkingHours() &&
+        hasUserDoc() &&
+        isActiveDoc(getUserDoc());
+    }
+
+    // Acceso general para usuarios activos dentro de horario o administradores 24/7.
+    function isUserActiveInHours() {
+      return isAdmin() || isActiveStandardUser();
+    }
+
+    function permEnabled(userDoc, perm) {
+      return 'permissions' in userDoc.data &&
+        userDoc.data.permissions is map &&
+        perm in userDoc.data.permissions &&
+        userDoc.data.permissions[perm] == true;
+    }
+
+    // Verifica un permiso específico de users/{uid}.permissions (admin exento).
+    function hasPermission(perm) {
+      return isAdmin() || (isActiveStandardUser() && permEnabled(getUserDoc(), perm));
+    }
+
+    // Permisos compuestos con lectura única cacheada por Firestore sobre users/{uid}.
+    function canReadInventory() {
+      return isAdmin() || (
+        isActiveStandardUser() && (
+          permEnabled(getUserDoc(), 'inventoryView') ||
+          permEnabled(getUserDoc(), 'inventoryAdd') ||
+          permEnabled(getUserDoc(), 'inventoryBulkImport') ||
+          permEnabled(getUserDoc(), 'inventoryAdjust') ||
+          permEnabled(getUserDoc(), 'inventoryDelete') ||
+          permEnabled(getUserDoc(), 'packingListCreate') ||
+          permEnabled(getUserDoc(), 'packingListCancel') ||
+          permEnabled(getUserDoc(), 'manageArticles') ||
+          permEnabled(getUserDoc(), 'manageProviders')
+        )
+      );
+    }
+
+    function canReadPackingLists() {
+      return isAdmin() || (
+        isActiveStandardUser() && (
+          permEnabled(getUserDoc(), 'packingListHistory') ||
+          permEnabled(getUserDoc(), 'packingListCreate') ||
+          permEnabled(getUserDoc(), 'packingListPrint') ||
+          permEnabled(getUserDoc(), 'packingListExport') ||
+          permEnabled(getUserDoc(), 'packingListCancel')
+        )
+      );
+    }
+
+    function canReadSalesOrders() {
+      return isAdmin() || (
+        isActiveStandardUser() && (
+          permEnabled(getUserDoc(), 'salesOrdersView') ||
+          permEnabled(getUserDoc(), 'salesOrdersCreate') ||
+          permEnabled(getUserDoc(), 'salesOrdersPrint')
+        )
+      );
+    }
+
+    function canReadCounters() {
+      return isAdmin() || (
+        isActiveStandardUser() && (
+          permEnabled(getUserDoc(), 'packingListCreate') ||
+          permEnabled(getUserDoc(), 'salesOrdersCreate') ||
+          permEnabled(getUserDoc(), 'systemConfig')
+        )
+      );
     }
 
     function isValidCounter(data) {
@@ -30,53 +141,107 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Catálogos maestros: lectura para usuarios activos en horario; escritura solo con permiso de catálogo.
     match /providers/{id} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      allow read: if isUserActiveInHours();
+      allow write: if hasPermission('manageProviders');
     }
 
     match /articles/{id} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      allow read: if isUserActiveInHours();
+      allow write: if hasPermission('manageArticles');
     }
 
     match /clients/{id} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      allow read: if isUserActiveInHours();
+      allow write: if hasPermission('manageClients');
     }
 
     match /sellers/{id} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      allow read: if isUserActiveInHours();
+      allow write: if hasPermission('manageSellers');
     }
 
+    // Inventario de telas (WMS): control granular por operación y soporte atómico para despacho/anulación de Packing Lists.
     match /inventory/{id} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      allow read: if canReadInventory();
+      allow create: if (hasPermission('inventoryAdd') || hasPermission('inventoryBulkImport')) &&
+                       request.resource.data.currentMeters is number &&
+                       request.resource.data.currentMeters >= 0 &&
+                       request.resource.data.initialMeters is number &&
+                       request.resource.data.initialMeters >= 0;
+      allow update: if (
+        hasPermission('inventoryAdjust') &&
+        request.resource.data.currentMeters is number &&
+        request.resource.data.currentMeters >= 0
+      ) || (
+        (hasPermission('packingListCreate') || hasPermission('packingListCancel')) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentMeters', 'status', 'updatedAt']) &&
+        request.resource.data.currentMeters is number &&
+        request.resource.data.currentMeters >= 0 &&
+        request.resource.data.status in ['available', 'sold', 'partially_sold']
+      );
+      allow delete: if hasPermission('inventoryDelete');
     }
 
+    // Packing Lists: lectura según permisos de historial/despacho; creación/edición con packingListCreate; anulación con packingListCancel.
     match /packinglists/{id} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      allow read: if canReadPackingLists();
+      allow create: if hasPermission('packingListCreate') &&
+                       request.resource.data.totalMeters is number &&
+                       request.resource.data.totalMeters >= 0;
+      allow update: if hasPermission('packingListCreate') &&
+                       request.resource.data.packingListNo == resource.data.packingListNo &&
+                       request.resource.data.totalMeters is number &&
+                       request.resource.data.totalMeters >= 0;
+      allow delete: if hasPermission('packingListCancel');
     }
 
+    // Notas de venta / pedidos
     match /sales_orders/{id} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      allow read: if canReadSalesOrders();
+      allow create, update, delete: if hasPermission('salesOrdersCreate');
     }
 
+    // Contadores atómicos: validación numérica, incremento estrictamente creciente (>) para operadores (admin >=), sin delete.
     match /counters/{id} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidCounter(request.resource.data);
+      allow read: if canReadCounters();
+      allow create: if isValidCounter(request.resource.data) && (
+        isAdmin() ||
+        (
+          isActiveStandardUser() && (
+            (id == 'packingListNo' && permEnabled(getUserDoc(), 'packingListCreate')) ||
+            (id == 'salesOrderNo' && permEnabled(getUserDoc(), 'salesOrdersCreate'))
+          )
+        )
+      );
+      allow update: if isValidCounter(request.resource.data) && (
+        (isAdmin() && request.resource.data.currentValue >= resource.data.currentValue) ||
+        (
+          isActiveStandardUser() &&
+          request.resource.data.currentValue > resource.data.currentValue && (
+            (id == 'packingListNo' && permEnabled(getUserDoc(), 'packingListCreate')) ||
+            (id == 'salesOrderNo' && permEnabled(getUserDoc(), 'salesOrdersCreate'))
+          )
+        )
+      );
       allow delete: if false;
     }
 
+    // Perfiles de usuario: solo activos en horario pueden leer/actualizar campos permitidos de su propio perfil; sin passwordHash/salt.
     match /users/{userId} {
-      allow read: if isSignedIn() && (isOwner(userId) || isAdmin());
-      allow create: if (isAdmin() || (isOwner(userId) && request.auth.token.email == 'paulcalebfs123@gmail.com')) && !request.resource.data.keys().hasAny(['passwordHash', 'salt']);
-      allow update: if isSignedIn() && (
-        (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['passwordHash', 'salt'])) ||
-        (isOwner(userId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword', 'updatedAt', 'lastLoginAt']))
+      allow get: if (isOwner(userId) && isActiveDoc(resource) && withinWorkingHours()) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if (isAdmin() || (isOwner(userId) && isOwnerEmail())) &&
+                       !request.resource.data.keys().hasAny(['passwordHash', 'salt']);
+      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(['passwordHash', 'salt']) && (
+        isAdmin() ||
+        (
+          isOwner(userId) &&
+          isActiveDoc(resource) &&
+          withinWorkingHours() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword', 'updatedAt', 'lastLoginAt'])
+        )
       );
       allow delete: if isAdmin();
     }
