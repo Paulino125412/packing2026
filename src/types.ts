@@ -182,3 +182,15 @@ export interface SalesOrder {
   appVersion?: string;
   isTestSimulation?: boolean;
 }
+
+export type LicenseState = 'active' | 'grace' | 'readonly';
+
+export interface SystemLicense {
+  enforced: boolean;
+  validUntil: any;
+  graceDays: number;
+  contactInfo: string;
+  startDate?: any;
+  updatedAt?: string;
+  updatedBy?: string;
+}

@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { useLicense } from '../context/LicenseContext';
 import { UserProfile, UserRole, UserPermissions } from '../types';
 import { ROLE_PRESETS, PERMISSION_GROUPS, ALL_PERMISSIONS_KEYS } from '../utils/roles';
 import { 
@@ -29,6 +30,7 @@ const SUPER_ADMIN_EMAIL = 'paulcalebfs123@gmail.com';
 export default function UserManager() {
   const { currentUser, usersList, createUser, updateUser, toggleUserStatus, deleteUser } = useAuth();
   const toast = useToast();
+  const { isReadOnly, readOnlyMessage } = useLicense();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('all');
@@ -62,6 +64,10 @@ export default function UserManager() {
 
   // Open modal for new user
   const handleOpenNewUser = () => {
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     setEditingUser(null);
     setFormName('');
     setFormEmail('');
@@ -73,6 +79,10 @@ export default function UserManager() {
 
   // Open modal for editing
   const handleOpenEditUser = (user: UserProfile) => {
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     const isTargetSuperAdmin = user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
     const isCurrentSessionSuperAdmin = currentUser?.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
     if (isTargetSuperAdmin && !isCurrentSessionSuperAdmin) {
@@ -183,6 +193,10 @@ export default function UserManager() {
   // Quick Reset Password Submit
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     if (!targetPasswordUser) return;
     if (!newPasswordValue.trim() || newPasswordValue.trim().length < 6) {
       toast.error('La nueva contraseña debe tener mínimo 6 caracteres.');
@@ -207,6 +221,10 @@ export default function UserManager() {
 
   // Status toggle
   const handleToggleStatus = async (user: UserProfile) => {
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     const res = await toggleUserStatus(user.id);
     if (res.success) {
       toast.info(`Estado de ${user.name} cambiado a ${user.status === 'active' ? 'Inactivo' : 'Activo'}.`);
@@ -217,11 +235,19 @@ export default function UserManager() {
 
   // Delete user
   const handleDelete = (user: UserProfile) => {
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     setUserToDelete(user);
   };
 
   const confirmDeleteUser = async () => {
     if (!userToDelete) return;
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     setIsSubmitting(true);
     try {
       const res = await deleteUser(userToDelete.id);
@@ -264,8 +290,10 @@ export default function UserManager() {
         </div>
 
         <button
+          disabled={isReadOnly}
+          title={isReadOnly ? readOnlyMessage : undefined}
           onClick={handleOpenNewUser}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-500 hover:from-indigo-500 hover:to-sky-400 text-white font-medium text-sm shadow-lg shadow-indigo-500/20 transition-all cursor-pointer shrink-0"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-500 hover:from-indigo-500 hover:to-sky-400 text-white font-medium text-sm shadow-lg shadow-indigo-500/20 transition-all cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
         >
           <UserPlus className="w-4 h-4" />
           <span>Nuevo Usuario</span>
@@ -407,9 +435,9 @@ export default function UserManager() {
                         <button
                           type="button"
                           onClick={() => handleToggleStatus(user)}
-                          disabled={isSuperAdmin}
-                          title={isSuperAdmin ? 'El Super Admin no puede ser desactivado' : 'Cambiar estado'}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition-all ${
+                          disabled={isSuperAdmin || isReadOnly}
+                          title={isReadOnly ? readOnlyMessage : isSuperAdmin ? 'El Super Admin no puede ser desactivado' : 'Cambiar estado'}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                             isSuperAdmin
                               ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 cursor-default'
                               : user.status === 'active'
@@ -448,7 +476,7 @@ export default function UserManager() {
                         <div className="flex items-center justify-end gap-1.5">
                           {(() => {
                             const isCurrentSessionSuperAdmin = currentUser?.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
-                            const canModifyTarget = !isSuperAdmin || isCurrentSessionSuperAdmin;
+                            const canModifyTarget = (!isSuperAdmin || isCurrentSessionSuperAdmin) && !isReadOnly;
 
                             return (
                               <>
@@ -462,7 +490,9 @@ export default function UserManager() {
                                     setIsPasswordModalOpen(true);
                                   }}
                                   title={
-                                    !canModifyTarget
+                                    isReadOnly
+                                      ? readOnlyMessage
+                                      : !canModifyTarget
                                       ? 'Solo el propio Super Admin puede modificar su clave'
                                       : 'Cambiar contraseña de este usuario'
                                   }
@@ -483,7 +513,9 @@ export default function UserManager() {
                                     handleOpenEditUser(user);
                                   }}
                                   title={
-                                    !canModifyTarget
+                                    isReadOnly
+                                      ? readOnlyMessage
+                                      : !canModifyTarget
                                       ? 'Solo el propio Super Admin puede editar sus datos'
                                       : 'Editar permisos y datos'
                                   }
@@ -499,9 +531,10 @@ export default function UserManager() {
                                 {!isSuperAdmin && (
                                   <button
                                     type="button"
+                                    disabled={isReadOnly}
                                     onClick={() => handleDelete(user)}
-                                    title="Eliminar usuario"
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors cursor-pointer"
+                                    title={isReadOnly ? readOnlyMessage : 'Eliminar usuario'}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                                   >
                                     <Trash2 className="w-4 h-4" />
                                   </button>
@@ -842,9 +875,9 @@ export default function UserManager() {
               </button>
               <button
                 type="button"
-                disabled={isSubmitting}
+                disabled={isSubmitting || isReadOnly}
                 onClick={confirmDeleteUser}
-                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-semibold text-sm transition-all cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-semibold text-sm transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isSubmitting ? 'Eliminando...' : 'Eliminar Permanentemente'}
               </button>

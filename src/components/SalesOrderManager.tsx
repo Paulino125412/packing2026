@@ -24,6 +24,7 @@ import PrintSalesOrder from './PrintSalesOrder';
 import PrintBlankSalesOrderModal from './PrintBlankSalesOrderModal';
 import { lookupRucOrDni } from '../lib/sunat';
 import { useToast } from '../context/ToastContext';
+import { useLicense } from '../context/LicenseContext';
 import { analyzeSystemError } from '../lib/diagnostics';
 
 const getLocalDateStr = (): string => {
@@ -52,6 +53,7 @@ export default function SalesOrderManager({
   onToggleTestMode
 }: SalesOrderManagerProps) {
   const toast = useToast();
+  const { isReadOnly, readOnlyMessage } = useLicense();
   const [viewMode, setViewMode] = useState<'create' | 'history'>('create');
   const [orders, setOrders] = useState<SalesOrder[]>([]);
   const [ordersLimit, setOrdersLimit] = useState(200);
@@ -520,6 +522,10 @@ export default function SalesOrderManager({
 
   // Save Sales Order
   const handleSaveOrder = async (shouldPrint = false) => {
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     if (loading || isSubmittingRef.current) return;
     isSubmittingRef.current = true;
 
@@ -741,9 +747,22 @@ export default function SalesOrderManager({
     setViewMode('create');
   };
 
+  // Edit Order
+  const handleEditOrderGuard = (order: SalesOrder) => {
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
+    handleEditOrder(order);
+  };
+
   // Delete Order
   const handleDeleteConfirm = async () => {
     if (!deleteTarget) return;
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'sales_orders', deleteTarget.id));
       toast.success('Orden de Venta eliminada correctamente.');
@@ -1648,29 +1667,31 @@ export default function SalesOrderManager({
             <button
               type="button"
               onClick={() => handleSaveOrder(false)}
-              disabled={loading}
-              className={`px-5 py-2.5 font-bold text-xs rounded-lg transition shadow-2xs flex items-center gap-2 cursor-pointer ${
+              disabled={loading || isReadOnly}
+              title={isReadOnly ? readOnlyMessage : undefined}
+              className={`px-5 py-2.5 font-bold text-xs rounded-lg transition shadow-2xs flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                 isTestMode 
                   ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 font-bold'
                   : 'bg-app-surface border border-app-primary text-app-primary hover:bg-app-primary/10'
               }`}
             >
               <CheckCircle size={15} />
-              {isTestMode ? '🧪 Probar Orden (Simular)' : 'Guardar Orden'}
+              {isReadOnly ? 'Solo Lectura' : isTestMode ? '🧪 Probar Orden (Simular)' : 'Guardar Orden'}
             </button>
 
             <button
               type="button"
               onClick={() => handleSaveOrder(true)}
-              disabled={loading}
-              className={`px-6 py-2.5 font-bold text-xs rounded-lg transition shadow-md flex items-center gap-2 cursor-pointer uppercase tracking-wider ${
+              disabled={loading || isReadOnly}
+              title={isReadOnly ? readOnlyMessage : undefined}
+              className={`px-6 py-2.5 font-bold text-xs rounded-lg transition shadow-md flex items-center gap-2 cursor-pointer uppercase tracking-wider disabled:opacity-45 disabled:cursor-not-allowed ${
                 isTestMode 
                   ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 ring-2 ring-amber-400 font-black'
                   : 'bg-app-primary hover:bg-app-primary/90 text-white'
               }`}
             >
               <Printer size={15} />
-              {isTestMode ? '🧪 Probar e Imprimir (Sin Guardar)' : 'Guardar e Imprimir'}
+              {isReadOnly ? 'Solo Lectura' : isTestMode ? '🧪 Probar e Imprimir (Sin Guardar)' : 'Guardar e Imprimir'}
             </button>
           </div>
         </div>
@@ -1693,11 +1714,14 @@ export default function SalesOrderManager({
             </div>
 
             <button
+              disabled={isReadOnly}
+              title={isReadOnly ? readOnlyMessage : undefined}
               onClick={() => {
+                if (isReadOnly) return;
                 handleResetForm();
                 setViewMode('create');
               }}
-              className="px-4 py-2 bg-app-primary hover:bg-app-primary/90 text-white font-bold text-xs rounded-lg transition shadow-xs flex items-center gap-1.5 cursor-pointer uppercase tracking-wider"
+              className="px-4 py-2 bg-app-primary hover:bg-app-primary/90 text-white font-bold text-xs rounded-lg transition shadow-xs flex items-center gap-1.5 cursor-pointer uppercase tracking-wider disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Plus size={14} />
               Nueva Orden
@@ -1757,17 +1781,23 @@ export default function SalesOrderManager({
                     </button>
 
                     <button
-                      onClick={() => handleEditOrder(order)}
-                      className="px-3 py-1.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                      disabled={isReadOnly}
+                      title={isReadOnly ? readOnlyMessage : undefined}
+                      onClick={() => handleEditOrderGuard(order)}
+                      className="px-3 py-1.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       <Edit2 size={13} />
                       Editar
                     </button>
 
                     <button
-                      onClick={() => setDeleteTarget(order)}
-                      className="p-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-lg transition cursor-pointer"
-                      title="Eliminar Orden"
+                      disabled={isReadOnly}
+                      onClick={() => {
+                        if (isReadOnly) return;
+                        setDeleteTarget(order);
+                      }}
+                      className="p-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      title={isReadOnly ? readOnlyMessage : 'Eliminar Orden'}
                     >
                       <Trash2 size={14} />
                     </button>
@@ -1823,17 +1853,22 @@ export default function SalesOrderManager({
                           </button>
 
                           <button
-                            onClick={() => handleEditOrder(order)}
-                            className="p-1.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 rounded transition cursor-pointer"
-                            title="Editar Orden"
+                            disabled={isReadOnly}
+                            onClick={() => handleEditOrderGuard(order)}
+                            className="p-1.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 rounded transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title={isReadOnly ? readOnlyMessage : 'Editar Orden'}
                           >
                             <Edit2 size={14} />
                           </button>
 
                           <button
-                            onClick={() => setDeleteTarget(order)}
-                            className="p-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 rounded transition cursor-pointer"
-                            title="Eliminar Orden"
+                            disabled={isReadOnly}
+                            onClick={() => {
+                              if (isReadOnly) return;
+                              setDeleteTarget(order);
+                            }}
+                            className="p-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 rounded transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title={isReadOnly ? readOnlyMessage : 'Eliminar Orden'}
                           >
                             <Trash2 size={14} />
                           </button>
@@ -1907,10 +1942,11 @@ export default function SalesOrderManager({
                 Cancelar
               </button>
               <button
+                disabled={isReadOnly}
                 onClick={handleDeleteConfirm}
-                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-lg cursor-pointer"
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Eliminar Definidamente
+                Eliminar Definitivamente
               </button>
             </div>
           </div>

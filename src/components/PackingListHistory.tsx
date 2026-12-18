@@ -6,6 +6,8 @@ import { doc } from 'firebase/firestore';
 import { Search, Filter, Trash2, Eye, FileText, AlertTriangle, RefreshCw, X, Edit2, Copy, FileSpreadsheet, MessageCircle, Plus, MoreVertical } from 'lucide-react';
 import { exportPackingListSummaryToExcel, exportPackingListFullDetailsToExcel, exportSinglePackingListToExcel } from '../utils/excelExport';
 import AlertBanner from './AlertBanner';
+import { useLicense } from '../context/LicenseContext';
+import { useToast } from '../context/ToastContext';
 
 interface PackingListHistoryProps {
   packingLists: PackingList[];
@@ -36,6 +38,8 @@ export default function PackingListHistory({
   initialSearchTerm,
   onCreateNew
 }: PackingListHistoryProps) {
+  const { isReadOnly, readOnlyMessage } = useLicense();
+  const toast = useToast();
   const [searchTerm, setSearchTerm] = useState('');
 
   // Handle external filtering from global search
@@ -279,6 +283,10 @@ _Generado automáticamente desde Sistema TexFlow Almacén_`;
   }, [filteredLists]);
 
   const initiateDelete = (pl: PackingList) => {
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     setDeleteError(null);
     setDeleteSuccess(null);
     setDeleteTarget(pl);
@@ -286,6 +294,10 @@ _Generado automáticamente desde Sistema TexFlow Almacén_`;
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
+    if (isReadOnly) {
+      setDeleteError(readOnlyMessage);
+      return;
+    }
     setIsDeleting(true);
     setDeleteError(null);
 
@@ -559,7 +571,9 @@ _Generado automáticamente desde Sistema TexFlow Almacén_`;
                       {packingLists.length === 0 && onCreateNew ? (
                         <button
                           onClick={onCreateNew}
-                          className="px-4 py-2 bg-app-primary hover:bg-app-primary/90 text-white font-bold rounded text-xs flex items-center gap-2 transition shadow-xs uppercase tracking-wider cursor-pointer"
+                          disabled={isReadOnly}
+                          title={isReadOnly ? readOnlyMessage : undefined}
+                          className="px-4 py-2 bg-app-primary hover:bg-app-primary/90 text-white font-bold rounded text-xs flex items-center gap-2 transition shadow-xs uppercase tracking-wider cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Plus size={14} />
                           Crear primer Packing List
@@ -653,10 +667,14 @@ _Generado automáticamente desde Sistema TexFlow Almacén_`;
                           </button>
 
                           <button
-                            onClick={() => onEdit(pl)}
-                            className="px-2.5 py-1.5 bg-app-surface hover:bg-app-bg text-app-text hover:text-app-primary border border-app-border rounded font-bold text-[10px] flex items-center gap-1.5 transition uppercase tracking-wider shadow-2xs cursor-pointer"
+                            onClick={() => {
+                              if (isReadOnly) return;
+                              onEdit(pl);
+                            }}
+                            disabled={isReadOnly}
+                            className="px-2.5 py-1.5 bg-app-surface hover:bg-app-bg text-app-text hover:text-app-primary border border-app-border rounded font-bold text-[10px] flex items-center gap-1.5 transition uppercase tracking-wider shadow-2xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-app-text"
                             id={`btn-edit-pl-${pl.packingListNo}`}
-                            title="Editar este Packing List"
+                            title={isReadOnly ? readOnlyMessage : 'Editar este Packing List'}
                           >
                             <Edit2 size={13} className="text-app-text/70" />
                             <span className="hidden sm:inline">Editar</span>
@@ -764,8 +782,9 @@ _Generado automáticamente desde Sistema TexFlow Almacén_`;
                 </button>
                 <button
                   onClick={handleConfirmDelete}
-                  disabled={isDeleting}
-                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shadow-sm disabled:opacity-50 cursor-pointer"
+                  disabled={isDeleting || isReadOnly}
+                  title={isReadOnly ? readOnlyMessage : undefined}
+                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   {isDeleting ? (
                     <>
@@ -812,11 +831,14 @@ _Generado automáticamente desde Sistema TexFlow Almacén_`;
             >
               <div className="py-1">
                 <button
+                  disabled={isReadOnly}
+                  title={isReadOnly ? readOnlyMessage : undefined}
                   onClick={() => {
+                    if (isReadOnly) return;
                     setMenuAnchor(null);
                     onEdit(pl);
                   }}
-                  className="w-full text-left px-3 py-2 hover:bg-app-bg flex items-center gap-2.5 text-app-text/80 hover:text-app-primary transition cursor-pointer font-semibold"
+                  className="w-full text-left px-3 py-2 hover:bg-app-bg flex items-center gap-2.5 text-app-text/80 hover:text-app-primary transition cursor-pointer font-semibold disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-app-text/80"
                 >
                   <Edit2 size={14} className="text-app-text/60" />
                   <span>Editar</span>
@@ -824,11 +846,14 @@ _Generado automáticamente desde Sistema TexFlow Almacén_`;
 
                 {onDuplicate && (
                   <button
+                    disabled={isReadOnly}
+                    title={isReadOnly ? readOnlyMessage : undefined}
                     onClick={() => {
+                      if (isReadOnly) return;
                       setMenuAnchor(null);
                       onDuplicate(pl);
                     }}
-                    className="w-full text-left px-3 py-2 hover:bg-app-bg flex items-center gap-2.5 text-app-text/80 hover:text-app-primary transition cursor-pointer font-semibold"
+                    className="w-full text-left px-3 py-2 hover:bg-app-bg flex items-center gap-2.5 text-app-text/80 hover:text-app-primary transition cursor-pointer font-semibold disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-app-text/80"
                   >
                     <Copy size={14} className="text-app-text/60" />
                     <span>Duplicar</span>
@@ -860,14 +885,17 @@ _Generado automáticamente desde Sistema TexFlow Almacén_`;
 
               <div className="py-1">
                 <button
+                  disabled={isReadOnly}
+                  title={isReadOnly ? readOnlyMessage : undefined}
                   onClick={() => {
+                    if (isReadOnly) return;
                     setMenuAnchor(null);
                     initiateDelete(pl);
                   }}
-                  className="w-full text-left px-3 py-2 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2.5 text-red-600 dark:text-red-400 transition cursor-pointer font-semibold"
+                  className="w-full text-left px-3 py-2 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2.5 text-red-600 dark:text-red-400 transition cursor-pointer font-semibold disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                 >
                   <Trash2 size={14} />
-                  <span>Eliminar</span>
+                  <span>Anular / Eliminar</span>
                 </button>
               </div>
             </div>

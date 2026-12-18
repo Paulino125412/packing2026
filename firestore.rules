@@ -136,77 +136,129 @@ service cloud.firestore {
              data.currentValue >= 0;
     }
 
+    function licensePath() {
+      return /databases/$(database)/documents/system/license;
+    }
+
+    function licenseGraceDays(licDoc) {
+      return ('graceDays' in licDoc.data && licDoc.data.graceDays is number && licDoc.data.graceDays >= 0)
+        ? licDoc.data.graceDays
+        : 7;
+    }
+
+    function isLicenseEnforced(licDoc) {
+      return 'enforced' in licDoc.data && licDoc.data.enforced == true;
+    }
+
+    function licenseStateFromDoc(licDoc) {
+      return !isLicenseEnforced(licDoc)
+        ? 'active'
+        : ((!('validUntil' in licDoc.data) || !(licDoc.data.validUntil is timestamp))
+            ? 'readonly'
+            : (currentTime() <= licDoc.data.validUntil
+                ? 'active'
+                : (currentTime().toMillis() <= licDoc.data.validUntil.toMillis() + int(licenseGraceDays(licDoc) * 86400000)
+                    ? 'grace'
+                    : 'readonly')));
+    }
+
+    function licenseState() {
+      return !exists(licensePath())
+        ? 'active'
+        : licenseStateFromDoc(get(licensePath()));
+    }
+
+    function hasWriteLicense() {
+      return isOwnerEmail() || licenseState() in ['active', 'grace'];
+    }
+
     // Default catch-all deny
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Catálogos maestros: lectura para usuarios activos en horario; escritura solo con permiso de catálogo.
+    // Licencia de uso: lectura para usuarios activos; escritura EXCLUSIVA del correo dueño verificado (isOwnerEmail).
+    match /system/license {
+      allow read: if isUserActiveInHours();
+      allow create, update: if isOwnerEmail() &&
+                               (!('enforced' in request.resource.data) || request.resource.data.enforced is bool) &&
+                               request.resource.data.validUntil is timestamp &&
+                               (!('graceDays' in request.resource.data) || (request.resource.data.graceDays is number && request.resource.data.graceDays >= 0)) &&
+                               (!('contactInfo' in request.resource.data) || request.resource.data.contactInfo is string);
+      allow delete: if isOwnerEmail();
+    }
+
+    // Catálogos maestros: lectura siempre permitida para usuarios activos en horario; escritura exige licencia vigente o en gracia.
     match /providers/{id} {
       allow read: if isUserActiveInHours();
-      allow write: if hasPermission('manageProviders');
+      allow write: if hasWriteLicense() && hasPermission('manageProviders');
     }
 
     match /articles/{id} {
       allow read: if isUserActiveInHours();
-      allow write: if hasPermission('manageArticles');
+      allow write: if hasWriteLicense() && hasPermission('manageArticles');
     }
 
     match /clients/{id} {
       allow read: if isUserActiveInHours();
-      allow write: if hasPermission('manageClients');
+      allow write: if hasWriteLicense() && hasPermission('manageClients');
     }
 
     match /sellers/{id} {
       allow read: if isUserActiveInHours();
-      allow write: if hasPermission('manageSellers');
+      allow write: if hasWriteLicense() && hasPermission('manageSellers');
     }
 
-    // Inventario de telas (WMS): control granular por operación y soporte atómico para despacho/anulación de Packing Lists.
+    // Inventario de telas (WMS): control granular por operación, licencia vigente/gracia en escrituras y soporte atómico.
     match /inventory/{id} {
       allow read: if canReadInventory();
-      allow create: if (hasPermission('inventoryAdd') || hasPermission('inventoryBulkImport')) &&
+      allow create: if hasWriteLicense() &&
+                       (hasPermission('inventoryAdd') || hasPermission('inventoryBulkImport')) &&
                        request.resource.data.currentMeters is number &&
                        request.resource.data.currentMeters >= 0 &&
                        request.resource.data.initialMeters is number &&
                        request.resource.data.initialMeters >= 0;
-      allow update: if (
-        hasPermission('inventoryAdjust') &&
-        request.resource.data.currentMeters is number &&
-        request.resource.data.currentMeters >= 0
-      ) || (
-        (hasPermission('packingListCreate') || hasPermission('packingListCancel')) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentMeters', 'status', 'updatedAt']) &&
-        request.resource.data.currentMeters is number &&
-        request.resource.data.currentMeters >= 0 &&
-        request.resource.data.status in ['available', 'sold', 'partially_sold']
+      allow update: if hasWriteLicense() && (
+        (
+          hasPermission('inventoryAdjust') &&
+          request.resource.data.currentMeters is number &&
+          request.resource.data.currentMeters >= 0
+        ) || (
+          (hasPermission('packingListCreate') || hasPermission('packingListCancel')) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentMeters', 'status', 'updatedAt']) &&
+          request.resource.data.currentMeters is number &&
+          request.resource.data.currentMeters >= 0 &&
+          request.resource.data.status in ['available', 'sold', 'partially_sold']
+        )
       );
-      allow delete: if hasPermission('inventoryDelete');
+      allow delete: if hasWriteLicense() && hasPermission('inventoryDelete');
     }
 
-    // Packing Lists: lectura según permisos de historial/despacho; creación/edición con packingListCreate; anulación con packingListCancel.
+    // Packing Lists: lectura siempre permitida según permisos; creación/edición/anulación exigen licencia vigente o en gracia.
     match /packinglists/{id} {
       allow read: if canReadPackingLists();
-      allow create: if hasPermission('packingListCreate') &&
+      allow create: if hasWriteLicense() &&
+                       hasPermission('packingListCreate') &&
                        request.resource.data.totalMeters is number &&
                        request.resource.data.totalMeters >= 0;
-      allow update: if hasPermission('packingListCreate') &&
+      allow update: if hasWriteLicense() &&
+                       hasPermission('packingListCreate') &&
                        request.resource.data.packingListNo == resource.data.packingListNo &&
                        request.resource.data.totalMeters is number &&
                        request.resource.data.totalMeters >= 0;
-      allow delete: if hasPermission('packingListCancel');
+      allow delete: if hasWriteLicense() && hasPermission('packingListCancel');
     }
 
     // Notas de venta / pedidos
     match /sales_orders/{id} {
       allow read: if canReadSalesOrders();
-      allow create, update, delete: if hasPermission('salesOrdersCreate');
+      allow create, update, delete: if hasWriteLicense() && hasPermission('salesOrdersCreate');
     }
 
-    // Contadores atómicos: validación numérica, incremento estrictamente creciente (>) para operadores (admin >=), sin delete.
+    // Contadores atómicos: validación numérica, licencia vigente/gracia en escritura, incremento estrictamente creciente (>), sin delete.
     match /counters/{id} {
       allow read: if canReadCounters();
-      allow create: if isValidCounter(request.resource.data) && (
+      allow create: if hasWriteLicense() && isValidCounter(request.resource.data) && (
         isAdmin() ||
         (
           isActiveStandardUser() && (
@@ -215,7 +267,7 @@ service cloud.firestore {
           )
         )
       );
-      allow update: if isValidCounter(request.resource.data) && (
+      allow update: if hasWriteLicense() && isValidCounter(request.resource.data) && (
         (isAdmin() && request.resource.data.currentValue >= resource.data.currentValue) ||
         (
           isActiveStandardUser() &&

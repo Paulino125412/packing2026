@@ -264,6 +264,57 @@ function getDb() {
   return dbId ? getAdminFirestore(dbId) : getAdminFirestore();
 }
 
+const LICENSE_OWNER_EMAIL = 'paulcalebfs123@gmail.com';
+const MS_PER_DAY = 86400000;
+
+function extractTimestampMillis(value: any): number | null {
+  if (!value) return null;
+  if (typeof value.toMillis === 'function') return value.toMillis();
+  if (typeof value._seconds === 'number') {
+    return value._seconds * 1000 + Math.floor((value._nanoseconds || 0) / 1e6);
+  }
+  if (typeof value.seconds === 'number') {
+    return value.seconds * 1000 + Math.floor((value.nanoseconds || 0) / 1e6);
+  }
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'string' || typeof value === 'number') {
+    const parsed = new Date(value).getTime();
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+async function getLicenseWriteStatus(firestore: FirebaseFirestore.Firestore): Promise<{
+  state: 'active' | 'grace' | 'readonly';
+  contactInfo: string;
+}> {
+  const licSnap = await firestore.collection('system').doc('license').get();
+  if (!licSnap.exists) {
+    return { state: 'active', contactInfo: '' };
+  }
+  const licData = licSnap.data() || {};
+  const contactInfo = typeof licData.contactInfo === 'string' ? licData.contactInfo : '';
+  const enforced = licData.enforced === true;
+  if (!enforced) {
+    return { state: 'active', contactInfo };
+  }
+  const validUntilMs = extractTimestampMillis(licData.validUntil);
+  if (validUntilMs === null) {
+    return { state: 'readonly', contactInfo };
+  }
+  const graceDays = typeof licData.graceDays === 'number' && licData.graceDays >= 0
+    ? licData.graceDays
+    : 7;
+  const nowMs = Date.now();
+  if (nowMs <= validUntilMs) {
+    return { state: 'active', contactInfo };
+  }
+  if (nowMs <= validUntilMs + graceDays * MS_PER_DAY) {
+    return { state: 'grace', contactInfo };
+  }
+  return { state: 'readonly', contactInfo };
+}
+
 app.post("/api/auth/migrate-legacy", async (req, res) => {
   // (a) Validar body
   const { email, password } = req.body || {};
@@ -363,6 +414,18 @@ app.post("/api/auth/migrate-legacy", async (req, res) => {
         success: false, 
         message: 'Credenciales inválidas o cuenta no registrada.' 
       });
+    }
+
+    if (cleanEmail !== LICENSE_OWNER_EMAIL) {
+      const licStatus = await getLicenseWriteStatus(firestore);
+      if (licStatus.state === 'readonly') {
+        return res.status(403).json({
+          success: false,
+          code: 'LICENSE_READ_ONLY',
+          message: 'La licencia del sistema ha vencido y está en modo solo lectura. No se permiten escrituras ni migraciones hasta renovar la licencia.',
+          contactInfo: licStatus.contactInfo || undefined
+        });
+      }
     }
 
     // 3. Only emit 409 Conflict if legacy credentials were successfully verified AND account already exists in Firebase Auth
@@ -480,7 +543,8 @@ app.post("/api/auth/admin-reset-password", requireFirebaseAuth, async (req, res)
     }
 
     const cleanTargetEmail = String(targetEmail || '').toLowerCase().trim();
-    if (cleanTargetEmail === 'paulcalebfs123@gmail.com' && !isCallerSuperAdmin) {
+    const isCallerVerifiedOwner = callerEmail === LICENSE_OWNER_EMAIL && caller?.email_verified === true;
+    if (cleanTargetEmail === LICENSE_OWNER_EMAIL && !isCallerSuperAdmin) {
       return res.status(403).json({
         success: false,
         message: 'Solo el propio Super Administrador puede modificar su contraseña.'
@@ -489,6 +553,18 @@ app.post("/api/auth/admin-reset-password", requireFirebaseAuth, async (req, res)
 
     const adminAuth = getAdminAuth();
     const firestore = getDb();
+
+    if (!isCallerVerifiedOwner) {
+      const licStatus = await getLicenseWriteStatus(firestore);
+      if (licStatus.state === 'readonly') {
+        return res.status(403).json({
+          success: false,
+          code: 'LICENSE_READ_ONLY',
+          message: 'La licencia del sistema ha vencido y está en modo solo lectura. No se pueden modificar contraseñas ni usuarios hasta renovar la licencia.',
+          contactInfo: licStatus.contactInfo || undefined
+        });
+      }
+    }
 
     try {
       await adminAuth.updateUser(targetUid, {

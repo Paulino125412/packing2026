@@ -7,6 +7,7 @@ import { exportCatalogToExcel } from '../utils/excelExport';
 import AlertBanner from './AlertBanner';
 import { lookupRucOrDni } from '../lib/sunat';
 import { useToast } from '../context/ToastContext';
+import { useLicense } from '../context/LicenseContext';
 import { analyzeSystemError } from '../lib/diagnostics';
 import ClientPreferredSellerSelector from './ClientPreferredSellerSelector';
 
@@ -36,6 +37,7 @@ export default function CatalogManager({
   initialSearchQuery
 }: CatalogManagerProps) {
   const toast = useToast();
+  const { isReadOnly, readOnlyMessage } = useLicense();
   const [activeTab, setActiveTab] = useState<CatalogTab>('providers');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -246,6 +248,11 @@ export default function CatalogManager({
   };
 
   const executeSave = async () => {
+    if (isReadOnly) {
+      setError(readOnlyMessage);
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -502,6 +509,10 @@ export default function CatalogManager({
   };
 
   const handleDelete = async (tab: CatalogTab, id: string) => {
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     let count = 0;
     const dependencyDetails: string[] = [];
 
@@ -575,6 +586,10 @@ export default function CatalogManager({
 
   const executeConfirmedDelete = async () => {
     if (!confirmDeleteTarget) return;
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     const { tab, id } = confirmDeleteTarget;
     setLoading(true);
     try {
@@ -1053,11 +1068,12 @@ export default function CatalogManager({
               )}
               <button
                 type="submit"
-                disabled={loading}
-                className="px-5 py-1.5 bg-app-primary hover:bg-app-primary/90 text-white rounded text-xs font-bold uppercase tracking-wider transition cursor-pointer shadow-xs disabled:opacity-50"
+                disabled={loading || isReadOnly}
+                title={isReadOnly ? readOnlyMessage : undefined}
+                className="px-5 py-1.5 bg-app-primary hover:bg-app-primary/90 text-white rounded text-xs font-bold uppercase tracking-wider transition cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
                 id="btn-save-catalog"
               >
-                {loading ? 'Guardando...' : editingId ? 'Actualizar Registro' : 'Guardar en Catálogo'}
+                {loading ? 'Guardando...' : isReadOnly ? 'Solo Lectura' : editingId ? 'Actualizar Registro' : 'Guardar en Catálogo'}
               </button>
             </div>
           </form>
@@ -1209,18 +1225,22 @@ export default function CatalogManager({
                         <td className="p-3 text-right">
                           <div className="flex justify-end gap-1.5">
                             <button
-                              onClick={() => handleEditInit('providers', p)}
-                              className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
-                              title="Editar Proveedor"
+                              disabled={isReadOnly}
+                              onClick={() => {
+                                if (isReadOnly) return;
+                                handleEditInit('providers', p);
+                              }}
+                              className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
+                              title={isReadOnly ? readOnlyMessage : 'Editar Proveedor'}
                             >
                               <Edit2 size={12} />
                               <span className="hidden md:inline">Editar</span>
                             </button>
                             <button
                               onClick={() => handleDelete('providers', p.id)}
-                              disabled={deletingId === p.id || loading}
+                              disabled={deletingId === p.id || loading || isReadOnly}
                               className="px-2 py-1 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/50 hover:bg-red-600 hover:text-white rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
-                              title="Eliminar Proveedor"
+                              title={isReadOnly ? readOnlyMessage : 'Eliminar Proveedor'}
                             >
                               {deletingId === p.id ? (
                                 <>
@@ -1326,18 +1346,22 @@ export default function CatalogManager({
                           <td className="p-3 text-right">
                             <div className="flex justify-end gap-1.5">
                               <button
-                                onClick={() => handleEditInit('articles', a)}
-                                className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
-                                title="Editar Artículo"
+                                disabled={isReadOnly}
+                                onClick={() => {
+                                  if (isReadOnly) return;
+                                  handleEditInit('articles', a);
+                                }}
+                                className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
+                                title={isReadOnly ? readOnlyMessage : 'Editar Artículo'}
                               >
                                 <Edit2 size={12} />
                                 <span className="hidden md:inline">Editar</span>
                               </button>
                               <button
                                 onClick={() => handleDelete('articles', a.id)}
-                                disabled={deletingId === a.id || loading}
+                                disabled={deletingId === a.id || loading || isReadOnly}
                                 className="px-2 py-1 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/50 hover:bg-red-600 hover:text-white rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
-                                title="Eliminar Artículo"
+                                title={isReadOnly ? readOnlyMessage : 'Eliminar Artículo'}
                               >
                                 {deletingId === a.id ? (
                                   <>
@@ -1453,18 +1477,22 @@ export default function CatalogManager({
                         <td className="p-3 text-right">
                           <div className="flex justify-end gap-1.5">
                             <button
-                              onClick={() => handleEditInit('clients', c)}
-                              className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
-                              title="Editar Cliente"
+                              disabled={isReadOnly}
+                              onClick={() => {
+                                if (isReadOnly) return;
+                                handleEditInit('clients', c);
+                              }}
+                              className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
+                              title={isReadOnly ? readOnlyMessage : 'Editar Cliente'}
                             >
                               <Edit2 size={12} />
                               <span className="hidden md:inline">Editar</span>
                             </button>
                             <button
                               onClick={() => handleDelete('clients', c.id)}
-                              disabled={deletingId === c.id || loading}
+                              disabled={deletingId === c.id || loading || isReadOnly}
                               className="px-2 py-1 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/50 hover:bg-red-600 hover:text-white rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
-                              title="Eliminar Cliente"
+                              title={isReadOnly ? readOnlyMessage : 'Eliminar Cliente'}
                             >
                               {deletingId === c.id ? (
                                 <>
@@ -1560,18 +1588,22 @@ export default function CatalogManager({
                         <td className="p-3 text-right">
                           <div className="flex justify-end gap-1.5">
                             <button
-                              onClick={() => handleEditInit('sellers', s)}
-                              className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
-                              title="Editar Vendedor"
+                              disabled={isReadOnly}
+                              onClick={() => {
+                                if (isReadOnly) return;
+                                handleEditInit('sellers', s);
+                              }}
+                              className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
+                              title={isReadOnly ? readOnlyMessage : 'Editar Vendedor'}
                             >
                               <Edit2 size={12} />
                               <span className="hidden md:inline">Editar</span>
                             </button>
                             <button
                               onClick={() => handleDelete('sellers', s.id)}
-                              disabled={deletingId === s.id || loading}
+                              disabled={deletingId === s.id || loading || isReadOnly}
                               className="px-2 py-1 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/50 hover:bg-red-600 hover:text-white rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
-                              title="Eliminar Vendedor"
+                              title={isReadOnly ? readOnlyMessage : 'Eliminar Vendedor'}
                             >
                               {deletingId === s.id ? (
                                 <>
@@ -1691,8 +1723,8 @@ export default function CatalogManager({
               <button
                 type="button"
                 onClick={executeConfirmedDelete}
-                disabled={loading}
-                className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
+                disabled={loading || isReadOnly}
+                className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Trash2 size={13} />
                 {loading ? 'Eliminando...' : 'Sí, Eliminar'}

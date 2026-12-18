@@ -11,6 +11,7 @@ import ArticleGroupSection from './packing-list-form/ArticleGroupSection';
 import AlertBanner from './AlertBanner';
 const PrintRestingGuideModal = React.lazy(() => import('./PrintRestingGuideModal'));
 import { useToast } from '../context/ToastContext';
+import { useLicense } from '../context/LicenseContext';
 import { analyzeSystemError } from '../lib/diagnostics';
 import { isSanJacintoProvider, normalizeSanJacintoTono, isValidSanJacintoTono } from '../utils/sanJacintoRules';
 import { computeNextPackingNumber } from '../utils/counterUtils';
@@ -81,6 +82,7 @@ export default function PackingListForm({
   isTestMode = false,
   onToggleTestMode
 }: PackingListFormProps) {
+  const { isReadOnly, readOnlyMessage } = useLicense();
   const [packingType, setPackingType] = useState<PackingList['type']>('nuevo');
   const [clientId, setClientId] = useState('');
   const [sellerId, setSellerId] = useState('');
@@ -564,6 +566,9 @@ export default function PackingListForm({
 
   // Save new client on the fly
   const handleAddNewClient = async (name: string, fields: Record<string, string>): Promise<string> => {
+    if (isReadOnly) {
+      throw new Error(readOnlyMessage);
+    }
     if (!name || !name.trim()) {
       throw new Error("El nombre o razón social del cliente es obligatorio.");
     }
@@ -592,6 +597,9 @@ export default function PackingListForm({
 
   // Save new seller on the fly
   const handleAddNewSeller = async (name: string, fields: Record<string, string>): Promise<string> => {
+    if (isReadOnly) {
+      throw new Error(readOnlyMessage);
+    }
     if (!name || !name.trim()) {
       throw new Error("El nombre del vendedor es obligatorio.");
     }
@@ -613,6 +621,9 @@ export default function PackingListForm({
 
   // Save new provider on the fly
   const handleAddNewProvider = async (name: string, fields: Record<string, string>): Promise<string> => {
+    if (isReadOnly) {
+      throw new Error(readOnlyMessage);
+    }
     if (!name || !name.trim()) {
       throw new Error("El nombre del proveedor es obligatorio.");
     }
@@ -643,6 +654,9 @@ export default function PackingListForm({
 
   // Save new article on the fly
   const handleAddNewArticle = async (name: string, fields: Record<string, string>): Promise<string> => {
+    if (isReadOnly) {
+      throw new Error(readOnlyMessage);
+    }
     if (!name || !name.trim()) {
       throw new Error("El nombre del artículo/tela es obligatorio.");
     }
@@ -1363,6 +1377,11 @@ export default function PackingListForm({
   // Submit and Save
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isReadOnly) {
+      setError(readOnlyMessage);
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     if (loading || isSubmittingRef.current) return;
     setError(null);
     setSuccess(null);
@@ -2401,15 +2420,15 @@ export default function PackingListForm({
               setClientId={handleClientChange}
               clients={clients}
               recentClients={recentClients}
-              onAddNewClient={handleAddNewClient}
+              onAddNewClient={isReadOnly ? undefined : handleAddNewClient}
               sellerId={sellerId}
               setSellerId={setSellerId}
               sellers={sellers}
-              onAddNewSeller={handleAddNewSeller}
+              onAddNewSeller={isReadOnly ? undefined : handleAddNewSeller}
               formProviderId={formProviderId}
               setFormProviderId={setFormProviderId}
               providers={providers}
-              onAddNewProvider={handleAddNewProvider}
+              onAddNewProvider={isReadOnly ? undefined : handleAddNewProvider}
               showProviderSelector={false}
               packingType={packingType}
             />
@@ -2503,7 +2522,7 @@ export default function PackingListForm({
                 onRemoveRoll={handleRemoveRollFromGroup}
                 onProcessUnifiedInput={handleProcessUnifiedInput}
                 onRollKeyDown={handleRollKeyDown}
-                onAddNewArticle={handleAddNewArticle}
+                onAddNewArticle={isReadOnly ? undefined : handleAddNewArticle}
                 onSwitchToCorte={switchToCorteMode}
                 onAddScannedRoll={handleAddScannedRollToGroup}
               />
@@ -2621,21 +2640,26 @@ export default function PackingListForm({
             </button>
             <button
               type="submit"
-              disabled={loading}
-              className={`px-5 py-3 sm:py-2.5 font-bold rounded-lg text-xs sm:text-sm transition cursor-pointer shadow-xs disabled:opacity-50 flex items-center justify-center gap-1.5 min-h-[44px] ${
-                isTestMode
-                  ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 ring-2 ring-amber-400 font-black'
-                  : editingPackingList && !isDuplicate
-                    ? 'bg-app-primary hover:bg-app-primary/90 text-white'
-                    : 'bg-app-secondary hover:bg-app-secondary/90 text-white'
+              disabled={loading || isReadOnly}
+              title={isReadOnly ? readOnlyMessage : undefined}
+              className={`px-5 py-3 sm:py-2.5 font-bold rounded-lg text-xs sm:text-sm transition shadow-xs disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 min-h-[44px] ${
+                isReadOnly
+                  ? 'bg-slate-400 text-white cursor-not-allowed'
+                  : isTestMode
+                    ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 ring-2 ring-amber-400 font-black cursor-pointer'
+                    : editingPackingList && !isDuplicate
+                      ? 'bg-app-primary hover:bg-app-primary/90 text-white cursor-pointer'
+                      : 'bg-app-secondary hover:bg-app-secondary/90 text-white cursor-pointer'
               }`}
               id="btn-submit-packinglist"
             >
               {loading 
                 ? (isTestMode ? 'Simulando prueba...' : editingPackingList && !isDuplicate ? 'Guardando...' : isDuplicate ? 'Duplicando...' : 'Generando...') 
-                : isTestMode
-                  ? '🧪 Probar Packing List (Simular sin Guardar)'
-                  : (editingPackingList && !isDuplicate ? 'Guardar Cambios' : isDuplicate ? 'Crear Duplicado' : 'Guardar e Imprimir')}
+                : isReadOnly
+                  ? 'Solo Lectura (Licencia Vencida)'
+                  : isTestMode
+                    ? '🧪 Probar Packing List (Simular sin Guardar)'
+                    : (editingPackingList && !isDuplicate ? 'Guardar Cambios' : isDuplicate ? 'Crear Duplicado' : 'Guardar e Imprimir')}
               <ChevronRight size={16} />
             </button>
           </div>

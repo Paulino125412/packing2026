@@ -7,7 +7,7 @@ import {
   assertFails,
   assertSucceeds
 } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, runTransaction } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, runTransaction, Timestamp } from 'firebase/firestore';
 
 const EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST;
 
@@ -958,5 +958,633 @@ test.describe('Reglas de Seguridad de Firestore (firestore.rules)', () => {
       permissions: {},
       createdAt: new Date().toISOString()
     }));
+  });
+
+  // 18. Sin documento system/license, se comporta como vigente y permite escribir (incluyendo transacción PL)
+  test('sin documento system/license se comporta como vigente y permite escribir', async () => {
+    const nowMs = Date.UTC(2026, 11, 20, 17, 0, 0); // 12:00 Lima
+    const env = await createTimeMockedTestEnv(nowMs, 'lic-missing');
+
+    try {
+      await env.clearFirestore();
+      await env.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        await setDoc(doc(db, 'users', 'op_no_lic'), {
+          name: 'Operador Sin Lic',
+          email: 'op_nolic@empresa.com',
+          role: 'almacen',
+          status: 'active',
+          permissions: { inventoryAdd: true, manageClients: true, packingListCreate: true },
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'counters', 'packingListNo'), {
+          currentValue: 1,
+          updatedAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'inventory', 'roll_no_lic'), {
+          rollNumber: 'R-NL-1',
+          articleId: 'art-1',
+          providerId: 'prov-1',
+          initialMeters: 50,
+          currentMeters: 50,
+          status: 'available',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+      });
+
+      const opDb = env.authenticatedContext('op_no_lic').firestore();
+
+      await assertSucceeds(setDoc(doc(opDb, 'clients', 'cli_nolic'), {
+        name: 'Cliente Sin Licencia',
+        dni: '11223344',
+        createdAt: new Date().toISOString()
+      }));
+
+      await assertSucceeds(runTransaction(opDb, async (tx) => {
+        const cRef = doc(opDb, 'counters', 'packingListNo');
+        const rRef = doc(opDb, 'inventory', 'roll_no_lic');
+        const pRef = doc(opDb, 'packinglists', 'pl_nolic_2');
+        const cSnap = await tx.get(cRef);
+        const rSnap = await tx.get(rRef);
+
+        tx.set(cRef, {
+          currentValue: Number(cSnap.data()?.currentValue || 0) + 1,
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+        tx.set(pRef, {
+          id: 'pl_nolic_2',
+          packingListNo: 'PL-0002',
+          type: 'corte',
+          clientId: 'cli_nolic',
+          sellerId: 'sel-1',
+          date: '2026-12-20',
+          items: [],
+          totalMeters: 10,
+          totalRollsOrCuts: 1,
+          createdAt: new Date().toISOString()
+        });
+        tx.update(rRef, {
+          currentMeters: Number(rSnap.data()?.currentMeters || 0) - 10,
+          status: 'partially_sold',
+          updatedAt: new Date().toISOString()
+        });
+      }));
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  // 19. Licencia vigente (now <= validUntil) permite escribir
+  test('licencia vigente permite escribir en colecciones de negocio y ejecutar transacción PL', async () => {
+    const nowMs = Date.UTC(2026, 11, 20, 17, 0, 0); // 12:00 Lima
+    const env = await createTimeMockedTestEnv(nowMs, 'lic-active');
+
+    try {
+      await env.clearFirestore();
+      await env.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        await setDoc(doc(db, 'system', 'license'), {
+          enforced: true,
+          validUntil: Timestamp.fromMillis(nowMs + 3 * 86400000),
+          graceDays: 7,
+          contactInfo: 'Yape 999-888-777'
+        });
+        await setDoc(doc(db, 'users', 'op_active_lic'), {
+          name: 'Operador Vigente',
+          email: 'op_vig@empresa.com',
+          role: 'almacen',
+          status: 'active',
+          permissions: { inventoryAdd: true, manageClients: true, packingListCreate: true },
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'counters', 'packingListNo'), {
+          currentValue: 20,
+          updatedAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'inventory', 'roll_vig'), {
+          rollNumber: 'R-VIG',
+          articleId: 'art-1',
+          providerId: 'prov-1',
+          initialMeters: 100,
+          currentMeters: 100,
+          status: 'available',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+      });
+
+      const opDb = env.authenticatedContext('op_active_lic').firestore();
+
+      await assertSucceeds(setDoc(doc(opDb, 'inventory', 'roll_vig_new'), {
+        rollNumber: 'R-VIG-2',
+        articleId: 'art-1',
+        providerId: 'prov-1',
+        initialMeters: 40,
+        currentMeters: 40,
+        status: 'available',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      }));
+
+      await assertSucceeds(runTransaction(opDb, async (tx) => {
+        const cRef = doc(opDb, 'counters', 'packingListNo');
+        const rRef = doc(opDb, 'inventory', 'roll_vig');
+        const pRef = doc(opDb, 'packinglists', 'pl_vig_21');
+        const cSnap = await tx.get(cRef);
+        const rSnap = await tx.get(rRef);
+
+        tx.set(cRef, {
+          currentValue: Number(cSnap.data()?.currentValue || 0) + 1,
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+        tx.set(pRef, {
+          id: 'pl_vig_21',
+          packingListNo: 'PL-0021',
+          type: 'corte',
+          clientId: 'cli-1',
+          sellerId: 'sel-1',
+          date: '2026-12-20',
+          items: [],
+          totalMeters: 25,
+          totalRollsOrCuts: 1,
+          createdAt: new Date().toISOString()
+        });
+        tx.update(rRef, {
+          currentMeters: Number(rSnap.data()?.currentMeters || 0) - 25,
+          status: 'partially_sold',
+          updatedAt: new Date().toISOString()
+        });
+      }));
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  // 20. Licencia en período de gracia permite escribir (con graceDays explícito y default 7)
+  test('licencia vencida dentro del período de gracia (7 días) permite escribir', async () => {
+    const nowMs = Date.UTC(2026, 11, 20, 17, 0, 0); // 12:00 Lima
+    const env = await createTimeMockedTestEnv(nowMs, 'lic-grace');
+
+    try {
+      await env.clearFirestore();
+      await env.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        // Vencida hace 2 días con enforced: true y graceDays: 7 -> dentro de gracia
+        await setDoc(doc(db, 'system', 'license'), {
+          enforced: true,
+          validUntil: Timestamp.fromMillis(nowMs - 2 * 86400000),
+          graceDays: 7,
+          contactInfo: 'BCP 191-0000000-0-00'
+        });
+        await setDoc(doc(db, 'users', 'op_grace'), {
+          name: 'Operador Gracia',
+          email: 'op_gracia@empresa.com',
+          role: 'almacen',
+          status: 'active',
+          permissions: { inventoryAdd: true, manageClients: true },
+          createdAt: new Date().toISOString()
+        });
+      });
+
+      const opDb = env.authenticatedContext('op_grace').firestore();
+
+      await assertSucceeds(setDoc(doc(opDb, 'inventory', 'roll_grace_1'), {
+        rollNumber: 'R-GRACE-1',
+        articleId: 'art-1',
+        providerId: 'prov-1',
+        initialMeters: 60,
+        currentMeters: 60,
+        status: 'available',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      }));
+
+      // Probar graceDays por defecto (7 días) cuando el campo graceDays no está definido (vencida hace 6 días)
+      await env.withSecurityRulesDisabled(async (context) => {
+        await setDoc(doc(context.firestore(), 'system', 'license'), {
+          enforced: true,
+          validUntil: Timestamp.fromMillis(nowMs - 6 * 86400000),
+          contactInfo: 'Solo contacto'
+        });
+      });
+
+      await assertSucceeds(setDoc(doc(opDb, 'clients', 'cli_grace_default'), {
+        name: 'Cliente Gracia Default 7',
+        dni: '99887766',
+        createdAt: new Date().toISOString()
+      }));
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  // 21. Licencia vencida y fuera de gracia (enforced: true) rechaza escrituras (usuarios y admins de empresa) pero permite lecturas
+  test('licencia vencida y fuera de gracia rechaza escrituras pero permite lecturas', async () => {
+    const nowMs = Date.UTC(2026, 11, 20, 17, 0, 0); // 12:00 Lima
+    const env = await createTimeMockedTestEnv(nowMs, 'lic-expired');
+
+    try {
+      await env.clearFirestore();
+      await env.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        // Vencida hace 8 días con enforced: true y graceDays: 7 -> solo lectura
+        await setDoc(doc(db, 'system', 'license'), {
+          enforced: true,
+          validUntil: Timestamp.fromMillis(nowMs - 8 * 86400000),
+          graceDays: 7,
+          contactInfo: 'Renovar al WhatsApp +51 999 000 111'
+        });
+        await setDoc(doc(db, 'users', 'op_expired'), {
+          name: 'Operador Full',
+          email: 'op_exp@empresa.com',
+          role: 'almacen',
+          status: 'active',
+          permissions: {
+            inventoryView: true,
+            inventoryAdd: true,
+            inventoryAdjust: true,
+            inventoryDelete: true,
+            packingListCreate: true,
+            packingListHistory: true,
+            packingListCancel: true,
+            salesOrdersCreate: true,
+            salesOrdersView: true,
+            manageClients: true,
+            manageProviders: true,
+            manageArticles: true,
+            manageSellers: true
+          },
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'users', 'co_admin_exp'), {
+          name: 'Admin Empresa',
+          email: 'admin@empresa.com',
+          role: 'admin',
+          status: 'active',
+          permissions: {},
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'users', 'co_superadmin_exp'), {
+          name: 'Superadmin Empresa',
+          email: 'super@empresa.com',
+          role: 'superadmin',
+          status: 'active',
+          permissions: {},
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'providers', 'prov_exp'), { name: 'Prov Exp', createdAt: new Date().toISOString() });
+        await setDoc(doc(db, 'articles', 'art_exp'), { name: 'Art Exp', createdAt: new Date().toISOString() });
+        await setDoc(doc(db, 'clients', 'cli_exp'), { name: 'Cli Exp', dni: '12345678', createdAt: new Date().toISOString() });
+        await setDoc(doc(db, 'sellers', 'sel_exp'), { name: 'Sel Exp', createdAt: new Date().toISOString() });
+        await setDoc(doc(db, 'inventory', 'roll_exp'), {
+          rollNumber: 'R-EXP',
+          articleId: 'art_exp',
+          providerId: 'prov_exp',
+          initialMeters: 90,
+          currentMeters: 90,
+          status: 'available',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'packinglists', 'pl_exp'), {
+          id: 'pl_exp',
+          packingListNo: 'PL-0050',
+          type: 'corte',
+          clientId: 'cli_exp',
+          sellerId: 'sel_exp',
+          date: '2026-12-10',
+          items: [],
+          totalMeters: 15,
+          totalRollsOrCuts: 1,
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'sales_orders', 'so_exp'), {
+          orderNo: 'OV-0010',
+          clientId: 'cli_exp',
+          totalMeters: 15,
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'counters', 'packingListNo'), {
+          currentValue: 50,
+          updatedAt: new Date().toISOString()
+        });
+      });
+
+      const opDb = env.authenticatedContext('op_expired').firestore();
+      const adminDb = env.authenticatedContext('co_admin_exp').firestore();
+      const superAdminDb = env.authenticatedContext('co_superadmin_exp').firestore();
+      const claimAdminDb = env.authenticatedContext('claim_admin_exp', { admin: true }).firestore();
+
+      // Lecturas siguen permitidas para consultar, imprimir y exportar
+      await assertSucceeds(getDoc(doc(opDb, 'system', 'license')));
+      await assertSucceeds(getDoc(doc(opDb, 'providers', 'prov_exp')));
+      await assertSucceeds(getDoc(doc(opDb, 'articles', 'art_exp')));
+      await assertSucceeds(getDoc(doc(opDb, 'clients', 'cli_exp')));
+      await assertSucceeds(getDoc(doc(opDb, 'sellers', 'sel_exp')));
+      await assertSucceeds(getDoc(doc(opDb, 'inventory', 'roll_exp')));
+      await assertSucceeds(getDoc(doc(opDb, 'packinglists', 'pl_exp')));
+      await assertSucceeds(getDoc(doc(opDb, 'sales_orders', 'so_exp')));
+      await assertSucceeds(getDoc(doc(opDb, 'counters', 'packingListNo')));
+      await assertSucceeds(getDoc(doc(adminDb, 'inventory', 'roll_exp')));
+      await assertSucceeds(getDoc(doc(adminDb, 'packinglists', 'pl_exp')));
+
+      // Escrituras rechazadas para usuario estándar con todos los permisos
+      await assertFails(setDoc(doc(opDb, 'inventory', 'roll_exp_new'), {
+        rollNumber: 'R-EXP-2',
+        articleId: 'art_exp',
+        providerId: 'prov_exp',
+        initialMeters: 20,
+        currentMeters: 20,
+        status: 'available',
+        createdAt: new Date().toISOString()
+      }));
+      await assertFails(updateDoc(doc(opDb, 'inventory', 'roll_exp'), { currentMeters: 80 }));
+      await assertFails(deleteDoc(doc(opDb, 'inventory', 'roll_exp')));
+      await assertFails(setDoc(doc(opDb, 'packinglists', 'pl_exp_new'), {
+        packingListNo: 'PL-0051',
+        totalMeters: 10
+      }));
+      await assertFails(deleteDoc(doc(opDb, 'packinglists', 'pl_exp')));
+      await assertFails(updateDoc(doc(opDb, 'counters', 'packingListNo'), { currentValue: 51 }));
+      await assertFails(setDoc(doc(opDb, 'clients', 'cli_exp_2'), { name: 'Blocked', dni: '00000000' }));
+      await assertFails(setDoc(doc(opDb, 'providers', 'prov_exp_2'), { name: 'Blocked Prov' }));
+      await assertFails(setDoc(doc(opDb, 'articles', 'art_exp_2'), { name: 'Blocked Art' }));
+      await assertFails(setDoc(doc(opDb, 'sellers', 'sel_exp_2'), { name: 'Blocked Sel' }));
+      await assertFails(setDoc(doc(opDb, 'sales_orders', 'so_exp_2'), { orderNo: 'OV-0011' }));
+
+      // Escrituras también rechazadas para admin, superadmin y claim admin de la empresa
+      await assertFails(setDoc(doc(adminDb, 'clients', 'cli_admin_blocked'), { name: 'Admin Blocked', dni: '11111111' }));
+      await assertFails(updateDoc(doc(adminDb, 'counters', 'packingListNo'), { currentValue: 52 }));
+      await assertFails(deleteDoc(doc(superAdminDb, 'inventory', 'roll_exp')));
+      await assertFails(setDoc(doc(claimAdminDb, 'sales_orders', 'so_claim_blocked'), { orderNo: 'OV-0099' }));
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  // 22. El correo dueño verificado siempre puede escribir y gestionar system/license incluso con licencia vencida
+  test('el correo dueño verificado siempre puede escribir incluso con licencia vencida y gestionar system/license', async () => {
+    const nowMs = Date.UTC(2026, 11, 20, 17, 0, 0); // 12:00 Lima
+    const env = await createTimeMockedTestEnv(nowMs, 'lic-owner');
+
+    try {
+      await env.clearFirestore();
+      await env.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        await setDoc(doc(db, 'system', 'license'), {
+          enforced: true,
+          validUntil: Timestamp.fromMillis(nowMs - 15 * 86400000),
+          graceDays: 7,
+          contactInfo: 'Pago pendiente'
+        });
+      });
+
+      const verifiedOwnerDb = env.authenticatedContext('owner_uid', {
+        email: 'paulcalebfs123@gmail.com',
+        email_verified: true
+      }).firestore();
+
+      const unverifiedOwnerDb = env.authenticatedContext('owner_unverified_lic', {
+        email: 'paulcalebfs123@gmail.com',
+        email_verified: false
+      }).firestore();
+
+      // Dueño sin verificar NO puede escribir ni renovar
+      await assertFails(updateDoc(doc(unverifiedOwnerDb, 'system', 'license'), {
+        enforced: false,
+        validUntil: Timestamp.fromMillis(nowMs + 30 * 86400000)
+      }));
+      await assertFails(setDoc(doc(unverifiedOwnerDb, 'clients', 'cli_unv'), {
+        name: 'Unverified',
+        dni: '00000000'
+      }));
+
+      // Dueño verificado SÍ puede escribir en colecciones de negocio pese a licencia vencida
+      await assertSucceeds(setDoc(doc(verifiedOwnerDb, 'clients', 'cli_owner_ok'), {
+        name: 'Cliente Dueño',
+        dni: '77777777',
+        createdAt: new Date().toISOString()
+      }));
+      await assertSucceeds(setDoc(doc(verifiedOwnerDb, 'inventory', 'roll_owner_ok'), {
+        rollNumber: 'R-OWN',
+        articleId: 'art-1',
+        providerId: 'prov-1',
+        initialMeters: 50,
+        currentMeters: 50,
+        status: 'available',
+        createdAt: new Date().toISOString()
+      }));
+
+      // Dueño verificado SÍ puede modificar enforced, validUntil (+30d), graceDays y contactInfo en system/license
+      await assertSucceeds(setDoc(doc(verifiedOwnerDb, 'system', 'license'), {
+        enforced: false,
+        validUntil: Timestamp.fromMillis(nowMs + 30 * 86400000),
+        graceDays: 7,
+        contactInfo: 'Yape 999-888-777'
+      }));
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  // 23. Admin y superadmin de la empresa NO pueden modificar enforced, validUntil, graceDays ni contactInfo en system/license
+  test('admin y superadmin de la empresa NO pueden modificar system/license pero sí leerla', async () => {
+    const nowMs = Date.UTC(2026, 11, 20, 17, 0, 0); // 12:00 Lima
+    const env = await createTimeMockedTestEnv(nowMs, 'lic-admin-deny');
+
+    try {
+      await env.clearFirestore();
+      await env.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        await setDoc(doc(db, 'system', 'license'), {
+          enforced: true,
+          validUntil: Timestamp.fromMillis(nowMs + 10 * 86400000),
+          graceDays: 7,
+          contactInfo: 'Contacto Oficial'
+        });
+        await setDoc(doc(db, 'users', 'co_admin'), {
+          name: 'Admin Empresa',
+          email: 'admin@empresa.com',
+          role: 'admin',
+          status: 'active',
+          permissions: {},
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'users', 'co_superadmin'), {
+          name: 'Superadmin Empresa',
+          email: 'super@empresa.com',
+          role: 'superadmin',
+          status: 'active',
+          permissions: {},
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'users', 'std_reader'), {
+          name: 'Operador Activo',
+          email: 'std@empresa.com',
+          role: 'almacen',
+          status: 'active',
+          permissions: { inventoryView: true },
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'users', 'disabled_reader'), {
+          name: 'Usuario Inactivo',
+          email: 'off@empresa.com',
+          role: 'admin',
+          status: 'disabled',
+          permissions: {},
+          createdAt: new Date().toISOString()
+        });
+      });
+
+      const adminDb = env.authenticatedContext('co_admin').firestore();
+      const superAdminDb = env.authenticatedContext('co_superadmin').firestore();
+      const claimAdminDb = env.authenticatedContext('claim_admin', { admin: true }).firestore();
+      const stdDb = env.authenticatedContext('std_reader').firestore();
+      const disabledDb = env.authenticatedContext('disabled_reader').firestore();
+      const unauthDb = env.unauthenticatedContext().firestore();
+
+      // Lectura permitida para usuarios activos en horario y admins
+      await assertSucceeds(getDoc(doc(stdDb, 'system', 'license')));
+      await assertSucceeds(getDoc(doc(adminDb, 'system', 'license')));
+      await assertSucceeds(getDoc(doc(superAdminDb, 'system', 'license')));
+
+      // Lectura bloqueada para deshabilitados y anónimos
+      await assertFails(getDoc(doc(disabledDb, 'system', 'license')));
+      await assertFails(getDoc(doc(unauthDb, 'system', 'license')));
+
+      // Modificación/borrado bloqueado para admin, superadmin y claim admin de empresa
+      await assertFails(updateDoc(doc(adminDb, 'system', 'license'), {
+        enforced: false
+      }));
+      await assertFails(updateDoc(doc(adminDb, 'system', 'license'), {
+        contactInfo: 'Contacto alterado'
+      }));
+      await assertFails(setDoc(doc(adminDb, 'system', 'license'), {
+        enforced: false,
+        validUntil: Timestamp.fromMillis(nowMs + 365 * 86400000),
+        graceDays: 30,
+        contactInfo: 'Hack'
+      }));
+      await assertFails(deleteDoc(doc(adminDb, 'system', 'license')));
+
+      await assertFails(updateDoc(doc(superAdminDb, 'system', 'license'), {
+        validUntil: Timestamp.fromMillis(nowMs + 365 * 86400000)
+      }));
+      await assertFails(updateDoc(doc(superAdminDb, 'system', 'license'), {
+        enforced: false
+      }));
+      await assertFails(deleteDoc(doc(superAdminDb, 'system', 'license')));
+
+      await assertFails(updateDoc(doc(claimAdminDb, 'system', 'license'), {
+        validUntil: Timestamp.fromMillis(nowMs + 365 * 86400000)
+      }));
+      await assertFails(updateDoc(doc(stdDb, 'system', 'license'), {
+        graceDays: 99
+      }));
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  // 24. Con enforced == false (o ausente), nunca bloquea ni entra en solo lectura aunque validUntil sea pasado
+  test('con enforced false nunca bloquea escrituras aunque validUntil sea pasado', async () => {
+    const nowMs = Date.UTC(2026, 11, 20, 17, 0, 0); // 12:00 Lima
+    const env = await createTimeMockedTestEnv(nowMs, 'lic-enforced-false');
+
+    try {
+      await env.clearFirestore();
+      await env.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        // validUntil vencido hace 365 días, pero enforced: false -> nunca bloquea
+        await setDoc(doc(db, 'system', 'license'), {
+          enforced: false,
+          validUntil: Timestamp.fromMillis(nowMs - 365 * 86400000),
+          graceDays: 7,
+          contactInfo: 'Yape 999-888-777'
+        });
+        await setDoc(doc(db, 'users', 'op_unforced'), {
+          name: 'Operador Unforced',
+          email: 'op_unforced@empresa.com',
+          role: 'almacen',
+          status: 'active',
+          permissions: { inventoryAdd: true, manageClients: true, packingListCreate: true },
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'users', 'admin_unforced'), {
+          name: 'Admin Empresa',
+          email: 'admin_unforced@empresa.com',
+          role: 'admin',
+          status: 'active',
+          permissions: {},
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'counters', 'packingListNo'), {
+          currentValue: 100,
+          updatedAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'inventory', 'roll_unforced'), {
+          rollNumber: 'R-UNF',
+          articleId: 'art-1',
+          providerId: 'prov-1',
+          initialMeters: 80,
+          currentMeters: 80,
+          status: 'available',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+      });
+
+      const opDb = env.authenticatedContext('op_unforced').firestore();
+      const adminDb = env.authenticatedContext('admin_unforced').firestore();
+
+      // Operador estándar y admin de empresa escriben normalmente pese a validUntil pasado
+      await assertSucceeds(setDoc(doc(opDb, 'clients', 'cli_unforced'), {
+        name: 'Cliente Con Enforced False',
+        dni: '55443322',
+        createdAt: new Date().toISOString()
+      }));
+      await assertSucceeds(setDoc(doc(adminDb, 'clients', 'cli_admin_unforced'), {
+        name: 'Admin Cliente Unforced',
+        dni: '66554433',
+        createdAt: new Date().toISOString()
+      }));
+      await assertSucceeds(runTransaction(opDb, async (tx) => {
+        const cRef = doc(opDb, 'counters', 'packingListNo');
+        const rRef = doc(opDb, 'inventory', 'roll_unforced');
+        const pRef = doc(opDb, 'packinglists', 'pl_unforced_101');
+        const cSnap = await tx.get(cRef);
+        const rSnap = await tx.get(rRef);
+
+        tx.set(cRef, {
+          currentValue: Number(cSnap.data()?.currentValue || 0) + 1,
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+        tx.set(pRef, {
+          id: 'pl_unforced_101',
+          packingListNo: 'PL-0101',
+          type: 'corte',
+          clientId: 'cli_unforced',
+          sellerId: 'sel-1',
+          date: '2026-12-20',
+          items: [],
+          totalMeters: 20,
+          totalRollsOrCuts: 1,
+          createdAt: new Date().toISOString()
+        });
+        tx.update(rRef, {
+          currentMeters: Number(rSnap.data()?.currentMeters || 0) - 20,
+          status: 'partially_sold',
+          updatedAt: new Date().toISOString()
+        });
+      }));
+
+      // Admin de empresa tampoco puede activar enforced ni editar la licencia
+      await assertFails(updateDoc(doc(adminDb, 'system', 'license'), {
+        enforced: true
+      }));
+    } finally {
+      await env.cleanup();
+    }
   });
 });

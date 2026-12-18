@@ -42,6 +42,7 @@ import PackingListForm from './components/PackingListForm';
 import AlertBanner from './components/AlertBanner';
 import { useToast } from './context/ToastContext';
 import { useAuth } from './context/AuthContext';
+import { useLicense } from './context/LicenseContext';
 import LoginScreen from './components/LoginScreen';
 import ChangePasswordModal from './components/ChangePasswordModal';
 
@@ -54,12 +55,27 @@ const PrintPackingList = lazy(() => import('./components/PrintPackingList'));
 const QuickSearchPalette = lazy(() => import('./components/QuickSearchPalette'));
 const DevRulesMonitor = lazy(() => import('./components/DevRulesMonitor'));
 const UserManager = lazy(() => import('./components/UserManager'));
+const LicenseManager = lazy(() => import('./components/LicenseManager'));
 
-type AppTab = 'generate' | 'sales_order' | 'catalogs' | 'inventory' | 'history' | 'users';
+type AppTab = 'generate' | 'sales_order' | 'catalogs' | 'inventory' | 'history' | 'users' | 'license';
 
 export default function App() {
   const toast = useToast();
   const { currentUser, isLoading: authLoading, logout, hasPermission, mustChangePassword } = useAuth();
+  const {
+    licenseState,
+    enforced: licenseEnforced,
+    hasLicenseDoc,
+    startDate: licenseStartDate,
+    validUntil: licenseValidUntil,
+    graceDays: licenseGraceDays,
+    contactInfo: licenseContactInfo,
+    daysRemaining: licenseDaysRemaining,
+    graceDaysRemaining: licenseGraceDaysRemaining,
+    isOwner: isLicenseOwner,
+    isReadOnly: isLicenseReadOnly
+  } = useLicense();
+  const [dismissedInfoLicenseBanner, setDismissedInfoLicenseBanner] = useState(false);
   const userEmail = (currentUser?.email || '').trim().toLowerCase();
   const isSuperAdmin = userEmail === 'paulcalebfs123@gmail.com';
   const userRole = (currentUser?.role || '').trim().toLowerCase();
@@ -178,11 +194,12 @@ export default function App() {
     if (hasPermission('inventoryView')) permittedTabs.push('inventory');
     if (hasPermission('packingListHistory')) permittedTabs.push('history');
     if (hasPermission('manageUsers') || currentUser.role === 'admin') permittedTabs.push('users');
+    if (isLicenseOwner) permittedTabs.push('license');
 
     if (permittedTabs.length > 0 && !permittedTabs.includes(activeTab)) {
       setActiveTab(permittedTabs[0]);
     }
-  }, [currentUser, activeTab, hasPermission]);
+  }, [currentUser, activeTab, hasPermission, isLicenseOwner]);
 
   const toggleTestMode = () => {
     if (!hasPermission('testModeAccess')) {
@@ -753,6 +770,18 @@ export default function App() {
             <UserManager />
           </Suspense>
         );
+      case 'license':
+        if (!isLicenseOwner) return null;
+        return (
+          <Suspense fallback={
+            <div className="flex flex-col justify-center items-center h-80 gap-3 bg-app-surface border border-app-border rounded-lg p-8 shadow-xs">
+              <div className="animate-spin rounded-full h-6 w-6 border-t-2 border-b-2 border-app-secondary"></div>
+              <p className="text-xs font-semibold text-app-text">Cargando panel de licencia...</p>
+            </div>
+          }>
+            <LicenseManager />
+          </Suspense>
+        );
       default:
         return null;
     }
@@ -990,6 +1019,20 @@ export default function App() {
             >
               <Users size={18} className={activeTab === 'users' ? 'text-white' : 'text-app-text/60'} />
               <span className="truncate">USUARIOS & ACCESOS</span>
+            </button>
+          )}
+
+          {isLicenseOwner && (
+            <button
+              onClick={() => handleTabChange('license')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold tracking-wider transition-all duration-150 cursor-pointer min-h-[44px] ${
+                activeTab === 'license'
+                  ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-500/25'
+                  : 'text-amber-600 dark:text-amber-400 hover:bg-amber-500/10'
+              }`}
+            >
+              <ShieldCheck size={18} className={activeTab === 'license' ? 'text-white' : 'text-amber-500'} />
+              <span className="truncate">LICENCIA & VIGENCIA</span>
             </button>
           )}
         </nav>
@@ -1236,6 +1279,22 @@ export default function App() {
               {isSidebarExpanded && <span className="truncate">USUARIOS & ACCESOS</span>}
             </button>
           )}
+
+          {isLicenseOwner && (
+            <button
+              onClick={() => handleTabChange('license')}
+              className={`w-full flex items-center ${isSidebarExpanded ? 'gap-3 px-3.5 py-2.5 justify-start' : 'justify-center p-2.5'} rounded-xl text-xs font-semibold tracking-wider transition-all duration-150 cursor-pointer ${
+                activeTab === 'license'
+                  ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-500/25'
+                  : 'text-amber-600 dark:text-amber-400 hover:bg-amber-500/10'
+              }`}
+              id="tab-license"
+              title="LICENCIA & VIGENCIA (SOLO DUEÑO)"
+            >
+              <ShieldCheck size={16} className={activeTab === 'license' ? 'text-white' : 'text-amber-500'} />
+              {isSidebarExpanded && <span className="truncate">LICENCIA & VIGENCIA</span>}
+            </button>
+          )}
         </nav>
 
         {/* Quick Connection Action for Local DemoFallback */}
@@ -1340,6 +1399,7 @@ export default function App() {
                   {activeTab === 'inventory' && "Inventario"}
                   {activeTab === 'history' && "Historial de Despachos"}
                   {activeTab === 'users' && "Gestión de Usuarios y Accesos"}
+                  {activeTab === 'license' && "Licencia de Uso y Renovación"}
                 </span>
                 {isTestMode && (
                   <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 uppercase tracking-widest animate-pulse">
@@ -1471,6 +1531,20 @@ export default function App() {
                         <span>Gestión de Usuarios</span>
                       </button>
 
+                      {isLicenseOwner && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleTabChange('license');
+                            setIsUserMenuOpen(false);
+                          }}
+                          className="w-full px-4 py-2 flex items-center gap-2.5 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 transition-colors text-left cursor-pointer font-semibold"
+                        >
+                          <ShieldCheck size={14} className="text-amber-500" />
+                          <span>Licencia de Uso</span>
+                        </button>
+                      )}
+
                       {currentUser.role === 'admin' && (
                         <button
                           type="button"
@@ -1532,6 +1606,115 @@ export default function App() {
 
         {/* Content Body Wrapper */}
         <main className="flex-1 min-h-0 p-5 sm:p-7 overflow-y-auto space-y-5 transition-all">
+          {/* License Status Banners */}
+          {!isLocal && hasLicenseDoc && !licenseEnforced && !dismissedInfoLicenseBanner && (
+            <AlertBanner
+              type="info"
+              id="license-info-banner"
+              title="Información de licencia"
+              onClose={() => setDismissedInfoLicenseBanner(true)}
+              message={
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  {licenseStartDate && (
+                    <span>
+                      Inicio: <strong>{licenseStartDate.toLocaleDateString('es-PE')}</strong>
+                    </span>
+                  )}
+                  {licenseValidUntil && (
+                    <span>
+                      Vencimiento referencial: <strong>{licenseValidUntil.toLocaleDateString('es-PE')}</strong>
+                    </span>
+                  )}
+                  {licenseContactInfo && (
+                    <span>
+                      Contacto: <span className="font-mono">{licenseContactInfo}</span>
+                    </span>
+                  )}
+                  {!licenseStartDate && !licenseValidUntil && !licenseContactInfo && (
+                    <span>Licencia activa en modo informativo.</span>
+                  )}
+                </div>
+              }
+            />
+          )}
+
+          {!isLocal && hasLicenseDoc && licenseEnforced && licenseState === 'active' && licenseDaysRemaining !== null && licenseDaysRemaining <= 7 && (
+            <AlertBanner
+              type="warning"
+              id="license-expiring-banner"
+              title={`Licencia próxima a vencer (${licenseDaysRemaining === 0 ? 'vence hoy' : `quedan ${licenseDaysRemaining} día(s)`})`}
+              message={
+                <div className="space-y-1">
+                  <p>
+                    La licencia de uso vence el{' '}
+                    <strong>{licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : ''}</strong>.
+                    {licenseContactInfo ? ` Información para renovación: ${licenseContactInfo}` : ''}
+                  </p>
+                </div>
+              }
+              action={
+                isLicenseOwner
+                  ? { label: 'Gestionar licencia', onClick: () => handleTabChange('license') }
+                  : undefined
+              }
+            />
+          )}
+
+          {!isLocal && hasLicenseDoc && licenseEnforced && licenseState === 'grace' && (
+            <AlertBanner
+              type="warning"
+              id="license-grace-banner"
+              title={`Período de gracia activo (${licenseGraceDaysRemaining ?? licenseGraceDays} día(s) restante(s))`}
+              message={
+                <div className="space-y-1">
+                  <p>
+                    Tu licencia venció el{' '}
+                    <strong>{licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : ''}</strong>.
+                    El sistema sigue funcionando normalmente durante los{' '}
+                    <strong>{licenseGraceDays}</strong> días de gracia; al finalizar pasará a modo solo lectura.
+                  </p>
+                  {licenseContactInfo && (
+                    <p className="font-semibold">
+                      Datos de pago / contacto: <span className="font-mono">{licenseContactInfo}</span>
+                    </p>
+                  )}
+                </div>
+              }
+              action={
+                isLicenseOwner
+                  ? { label: 'Extender 30 días', onClick: () => handleTabChange('license') }
+                  : undefined
+              }
+            />
+          )}
+
+          {!isLocal && hasLicenseDoc && licenseEnforced && licenseState === 'readonly' && (
+            <AlertBanner
+              type="error"
+              id="license-readonly-banner"
+              title={isLicenseOwner ? 'Licencia vencida — Empresa en modo solo lectura' : 'Licencia vencida — Modo solo lectura'}
+              message={
+                <div className="space-y-1.5">
+                  <p>
+                    {isLicenseOwner
+                      ? 'La licencia superó la fecha de vigencia y el período de gracia. Los usuarios de la empresa solo pueden consultar, imprimir y exportar; tu cuenta de dueño permanece habilitada para renovarla.'
+                      : 'La licencia del sistema venció y superó el período de gracia. Se deshabilitaron las opciones de crear, editar, anular y eliminar; aún puedes consultar registros, imprimir y exportar a PDF/Excel.'}
+                  </p>
+                  {licenseContactInfo && (
+                    <div className="px-2.5 py-1.5 rounded bg-red-100/80 dark:bg-red-950/60 border border-red-300/60 dark:border-red-800/60 font-semibold">
+                      Contacto / Pago para renovación: <span className="font-mono">{licenseContactInfo}</span>
+                    </div>
+                  )}
+                </div>
+              }
+              action={
+                isLicenseOwner
+                  ? { label: 'Ir a Licencia (Extender 30 días)', onClick: () => handleTabChange('license') }
+                  : undefined
+              }
+            />
+          )}
+
           {connectionErrorReason && (
             <AlertBanner
               type="warning"
@@ -1575,7 +1758,7 @@ export default function App() {
               {isLocal && hasPendingSync && (
                 <button
                   onClick={handleSyncLocalData}
-                  disabled={isSyncing}
+                  disabled={isSyncing || isLicenseReadOnly}
                   className="ml-3 px-2 py-0.5 bg-app-primary hover:bg-app-primary/95 text-white font-semibold rounded text-[8px] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition duration-150 disabled:opacity-50"
                 >
                   {isSyncing ? (
@@ -1614,12 +1797,12 @@ export default function App() {
             providers={providers}
             articles={articles}
             onClose={() => setSelectedPrintList(null)}
-            onEdit={(pl) => {
+            onEdit={!isLicenseReadOnly ? (pl) => {
               setSelectedPrintList(null);
               setEditingPackingList(pl);
               setIsDuplicate(false);
               setActiveTab('generate');
-            }}
+            } : undefined}
           />
         </Suspense>
       )}

@@ -7,6 +7,7 @@ import { Search, Filter, Plus, FileSpreadsheet, Info, Wrench, Trash2, ShieldAler
 import { exportInventoryToExcel } from '../utils/excelExport';
 import AlertBanner from './AlertBanner';
 import { useToast } from '../context/ToastContext';
+import { useLicense } from '../context/LicenseContext';
 import { analyzeSystemError } from '../lib/diagnostics';
 import type { PrintableRollLabel } from './PrintRollLabelsModal';
 const PrintRollLabelsModal = React.lazy(() => import('./PrintRollLabelsModal'));
@@ -38,6 +39,7 @@ export default function InventoryManager({
   inventoryHasMore,
   onLoadMoreInventory
 }: InventoryManagerProps) {
+  const { isReadOnly, readOnlyMessage } = useLicense();
   const isHasMore = hasMore ?? inventoryHasMore;
   const handleLoadMore = onLoadMore ?? onLoadMoreInventory;
   const [searchTerm, setSearchTerm] = useState(initialSearchTerm);
@@ -285,6 +287,11 @@ export default function InventoryManager({
   // Submit new roll registration
   const handleAddRollSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      setError(readOnlyMessage);
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     if (!selectedProvId) {
       const diag = {
         title: 'Proveedor Requerido',
@@ -391,6 +398,12 @@ export default function InventoryManager({
 
   // Submit bulk roll registration
   const handleBulkImport = async (newRolls: Omit<RollItem, 'id'>[]) => {
+    if (isReadOnly) {
+      const err = new Error(readOnlyMessage);
+      setError(readOnlyMessage);
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      throw err;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -438,6 +451,11 @@ export default function InventoryManager({
   // Submit manual stock adjustment
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      setError(readOnlyMessage);
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     if (!adjustingId) return;
 
     const roll = effectiveInventory.find(r => r.id === adjustingId);
@@ -516,6 +534,10 @@ export default function InventoryManager({
   const [bulkDeleteResults, setBulkDeleteResults] = useState<{ successCount: number; failureCount: number } | null>(null);
 
   const initiateDeleteRoll = (roll: RollItem) => {
+    if (isReadOnly) {
+      toast.error(readOnlyMessage, { title: 'Modo Solo Lectura' });
+      return;
+    }
     setDeleteRollError(null);
     setDeleteRollSuccess(null);
     setDeleteTargetRoll(roll);
@@ -523,6 +545,10 @@ export default function InventoryManager({
 
   const handleConfirmDeleteRoll = async () => {
     if (!deleteTargetRoll) return;
+    if (isReadOnly) {
+      setDeleteRollError(readOnlyMessage);
+      return;
+    }
     setIsDeletingRoll(true);
     setDeleteRollError(null);
 
@@ -559,6 +585,10 @@ export default function InventoryManager({
   const targetSoldRolls = allDBSoldRolls || soldRolls;
 
   const handleConfirmBulkDelete = async () => {
+    if (isReadOnly) {
+      setBulkDeleteError(readOnlyMessage);
+      return;
+    }
     setIsBulkDeleting(true);
     setBulkDeleteError(null);
     setBulkDeleteSuccess(null);
@@ -616,11 +646,14 @@ export default function InventoryManager({
         </div>
         <div className="flex gap-2">
           <button
+            disabled={isReadOnly}
+            title={isReadOnly ? readOnlyMessage : undefined}
             onClick={() => {
+              if (isReadOnly) return;
               setShowAddForm(!showAddForm);
               if (providers.length > 0) handleProviderChange(providers[0].id);
             }}
-            className="px-4 py-1.5 bg-app-primary hover:bg-app-primary/90 text-white rounded text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs uppercase tracking-wider"
+            className="px-4 py-1.5 bg-app-primary hover:bg-app-primary/90 text-white rounded text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs uppercase tracking-wider disabled:opacity-45 disabled:cursor-not-allowed"
             id="btn-toggle-add-roll"
           >
             <Plus size={14} />
@@ -895,11 +928,12 @@ export default function InventoryManager({
             <div className="flex items-end justify-end md:col-span-4 mt-2">
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full md:w-auto px-6 py-2 bg-app-primary hover:bg-app-primary/90 text-white font-bold rounded text-xs transition cursor-pointer shadow-xs disabled:opacity-50 uppercase tracking-wider"
+                disabled={loading || isReadOnly}
+                title={isReadOnly ? readOnlyMessage : undefined}
+                className="w-full md:w-auto px-6 py-2 bg-app-primary hover:bg-app-primary/90 text-white font-bold rounded text-xs transition cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed uppercase tracking-wider"
                 id="btn-submit-add-roll"
               >
-                {loading ? 'Procesando...' : 'Registrar Ingreso'}
+                {loading ? 'Procesando...' : isReadOnly ? 'Solo Lectura' : 'Registrar Ingreso'}
               </button>
             </div>
           </form>
@@ -1117,15 +1151,17 @@ export default function InventoryManager({
             </button>
             <button
               onClick={() => {
+                if (isReadOnly) return;
                 setBulkDeleteError(null);
                 setBulkDeleteSuccess(null);
                 setBulkDeleteResults(null);
                 setIsBulkDeleteOpen(true);
               }}
-              disabled={soldRolls.length === 0}
-              className={`px-4 py-1.5 border rounded text-[10px] font-bold flex items-center gap-1.5 transition uppercase tracking-wider cursor-pointer ${
-                soldRolls.length > 0
-                  ? 'bg-red-50 dark:bg-red-950/20 text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/40 hover:bg-red-100 dark:hover:bg-red-950/40'
+              disabled={soldRolls.length === 0 || isReadOnly}
+              title={isReadOnly ? readOnlyMessage : undefined}
+              className={`px-4 py-1.5 border rounded text-[10px] font-bold flex items-center gap-1.5 transition uppercase tracking-wider ${
+                soldRolls.length > 0 && !isReadOnly
+                  ? 'bg-red-50 dark:bg-red-950/20 text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/40 hover:bg-red-100 dark:hover:bg-red-950/40 cursor-pointer'
                   : 'bg-app-surface/50 border-app-border text-app-text/30 cursor-not-allowed opacity-50'
               }`}
               id="btn-delete-sold-rolls"
@@ -1309,7 +1345,8 @@ export default function InventoryManager({
                               />
                               <button
                                 type="submit"
-                                className="px-2 py-1 bg-app-primary hover:bg-app-primary/90 text-white rounded text-[10px] font-bold cursor-pointer"
+                                disabled={isReadOnly}
+                                className="px-2 py-1 bg-app-primary hover:bg-app-primary/90 text-white rounded text-[10px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                               >
                                 SÍ
                               </button>
@@ -1332,20 +1369,23 @@ export default function InventoryManager({
                                 <span className="hidden md:inline">Etiqueta</span>
                               </button>
                               <button
+                                disabled={isReadOnly}
                                 onClick={() => {
+                                  if (isReadOnly) return;
                                   setAdjustingId(item.id);
                                   setAdjustedMeters(item.currentMeters);
                                 }}
-                                className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
-                                title="Ajustar metros del rollo"
+                                className="px-2 py-1 bg-app-surface hover:bg-app-bg text-app-text/70 hover:text-app-text border border-app-border rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
+                                title={isReadOnly ? readOnlyMessage : 'Ajustar metros del rollo'}
                               >
                                 <Wrench size={12} />
                                 <span className="hidden md:inline">Ajustar</span>
                               </button>
                               <button
+                                disabled={isReadOnly}
                                 onClick={() => initiateDeleteRoll(item)}
-                                className="px-2 py-1 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/50 hover:bg-red-600 hover:text-white rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider shadow-2xs"
-                                title="Eliminar Rollo del inventario"
+                                className="px-2 py-1 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/50 hover:bg-red-600 hover:text-white rounded transition cursor-pointer flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-red-50 disabled:hover:text-red-600"
+                                title={isReadOnly ? readOnlyMessage : 'Eliminar Rollo del inventario'}
                               >
                                 <Trash2 size={12} />
                                 <span className="hidden md:inline">Eliminar</span>
@@ -1446,8 +1486,8 @@ export default function InventoryManager({
                 </button>
                 <button
                   onClick={handleConfirmDeleteRoll}
-                  disabled={isDeletingRoll}
-                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shadow-sm disabled:opacity-50 cursor-pointer"
+                  disabled={isDeletingRoll || isReadOnly}
+                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   {isDeletingRoll ? (
                     <>
@@ -1580,8 +1620,8 @@ export default function InventoryManager({
                 </button>
                 <button
                   onClick={handleConfirmBulkDelete}
-                  disabled={isBulkDeleting}
-                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shadow-sm disabled:opacity-50 cursor-pointer uppercase tracking-wider"
+                  disabled={isBulkDeleting || isReadOnly}
+                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold transition flex items-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer uppercase tracking-wider"
                 >
                   {isBulkDeleting ? (
                     <>

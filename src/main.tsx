@@ -4,6 +4,7 @@ import * as Sentry from '@sentry/react';
 import App from './App.tsx';
 import { ToastProvider } from './context/ToastContext.tsx';
 import { AuthProvider } from './context/AuthContext.tsx';
+import { LicenseProvider } from './context/LicenseContext.tsx';
 import './index.css';
 
 // Handle dynamic module import failures when a new applet version is published
@@ -88,7 +89,9 @@ createRoot(document.getElementById('root')!).render(
     >
       <ToastProvider>
         <AuthProvider>
-          <App />
+          <LicenseProvider>
+            <App />
+          </LicenseProvider>
         </AuthProvider>
       </ToastProvider>
     </Sentry.ErrorBoundary>

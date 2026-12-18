@@ -31,7 +31,7 @@ interface ArticleGroupSectionProps {
   onRemoveRoll: (groupId: string, rollId: string) => void;
   onProcessUnifiedInput: (groupId: string, textToProcess: string, manualMapping?: { [colIdx: number]: string }) => void;
   onRollKeyDown: (e: React.KeyboardEvent<HTMLInputElement>, groupId: string, rollIndex: number) => void;
-  onAddNewArticle: (name: string, fields: Record<string, string>) => Promise<string>;
+  onAddNewArticle?: (name: string, fields: Record<string, string>) => Promise<string>;
   onSwitchToCorte?: () => void;
   onAddScannedRoll: (groupId: string, scan: {
     rollNumber: string;

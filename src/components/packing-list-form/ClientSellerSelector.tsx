@@ -8,11 +8,11 @@ interface ClientSellerSelectorProps {
   setClientId: (id: string) => void;
   clients: Client[];
   recentClients?: Client[];
-  onAddNewClient: (name: string, fields: Record<string, string>) => Promise<string>;
+  onAddNewClient?: (name: string, fields: Record<string, string>) => Promise<string>;
   sellerId: string;
   setSellerId: (id: string) => void;
   sellers: Seller[];
-  onAddNewSeller: (name: string, fields: Record<string, string>) => Promise<string>;
+  onAddNewSeller?: (name: string, fields: Record<string, string>) => Promise<string>;
   formProviderId?: string;
   setFormProviderId?: (id: string) => void;
   providers?: Provider[];
