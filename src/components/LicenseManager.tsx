@@ -9,9 +9,11 @@ import {
   AlertTriangle,
   Lock,
   PhoneCall,
-  Info
+  Info,
+  MailCheck,
+  RefreshCw
 } from 'lucide-react';
-import { useLicense } from '../context/LicenseContext';
+import { useLicense, LICENSE_OWNER_EMAIL } from '../context/LicenseContext';
 import { useToast } from '../context/ToastContext';
 import AlertBanner from './AlertBanner';
 
@@ -28,6 +30,8 @@ export default function LicenseManager() {
     licenseState,
     enforced,
     hasLicenseDoc,
+    syncError,
+    isEmailVerified,
     validUntil,
     graceDays,
     contactInfo,
@@ -37,6 +41,8 @@ export default function LicenseManager() {
     isOwner,
     updatedAt,
     updatedBy,
+    sendOwnerVerificationEmail,
+    refreshOwnerVerification,
     extendLicenseBy30Days,
     toggleEnforced,
     saveLicenseConfig
@@ -52,6 +58,8 @@ export default function LicenseManager() {
   const [saving, setSaving] = useState(false);
   const [extending, setExtending] = useState(false);
   const [togglingEnforced, setTogglingEnforced] = useState(false);
+  const [sendingVerify, setSendingVerify] = useState(false);
+  const [refreshingVerify, setRefreshingVerify] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -76,6 +84,40 @@ export default function LicenseManager() {
       </div>
     );
   }
+
+  const handleSendVerification = async () => {
+    setSendingVerify(true);
+    try {
+      await sendOwnerVerificationEmail();
+      toast.success(
+        `Se envió un correo de verificación a ${LICENSE_OWNER_EMAIL}. Abre el enlace y luego presiona "Ya verifiqué mi correo".`,
+        { title: 'Correo Enviado' }
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'No se pudo enviar el correo de verificación.', { title: 'Error de Verificación' });
+    } finally {
+      setSendingVerify(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    setRefreshingVerify(true);
+    try {
+      const ok = await refreshOwnerVerification();
+      if (ok) {
+        setErrorMsg(null);
+        toast.success('Correo dueño verificado correctamente en la sesión actual.', { title: 'Verificación Confirmada' });
+      } else {
+        toast.warning('El correo aún figura sin verificar en Firebase Auth. Revisa tu bandeja o spam.', {
+          title: 'Aún Sin Verificar'
+        });
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'No se pudo recargar el estado de verificación.', { title: 'Error' });
+    } finally {
+      setRefreshingVerify(false);
+    }
+  };
 
   const handleToggleEnforced = async () => {
     const nextEnforced = !enforced;
@@ -149,7 +191,15 @@ export default function LicenseManager() {
     }
   };
 
-  const statusMeta = !hasLicenseDoc
+  const statusMeta = syncError === 'permission-denied'
+    ? {
+        label: 'Reglas de Firestore pendientes de publicar',
+        badgeClass: 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30',
+        icon: <ShieldAlert size={18} className="text-red-500" />,
+        description:
+          'Firestore rechazó leer system/license porque las reglas desplegadas en producción aún no contienen la regla match /system/license.'
+      }
+    : !hasLicenseDoc
     ? {
         label: 'Sin configurar (Vigente sin bloqueos)',
         badgeClass: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/30',
@@ -226,6 +276,63 @@ export default function LicenseManager() {
           {extending ? 'Extendiendo...' : 'Extender 30 días'}
         </button>
       </div>
+
+      {/* Email Verification Alert if owner token has email_verified == false */}
+      {!isEmailVerified && (
+        <AlertBanner
+          type="warning"
+          id="license-unverified-owner-banner"
+          title="Tu correo dueño aún no está verificado en Firebase Auth"
+          message={
+            <div className="space-y-2">
+              <p>
+                Las reglas de seguridad (<span className="font-mono">isOwnerEmail()</span>) exigen{' '}
+                <span className="font-mono">email_verified == true</span> para modificar{' '}
+                <span className="font-mono">system/license</span>. Como iniciaste sesión con correo/contraseña, verifica tu cuenta primero.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleSendVerification}
+                  disabled={sendingVerify}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <MailCheck size={13} />
+                  {sendingVerify ? 'Enviando...' : 'Enviar correo de verificación'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRefreshVerification}
+                  disabled={refreshingVerify}
+                  className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw size={13} className={refreshingVerify ? 'animate-spin' : ''} />
+                  {refreshingVerify ? 'Comprobando...' : 'Ya verifiqué mi correo'}
+                </button>
+              </div>
+            </div>
+          }
+        />
+      )}
+
+      {/* Sync Permission Alert when deployed rules don't include system/license yet */}
+      {syncError === 'permission-denied' && (
+        <AlertBanner
+          type="warning"
+          id="license-rules-not-deployed-banner"
+          title="Falta publicar firestore.rules en Firebase"
+          message={
+            <p>
+              El proyecto real de Firebase todavía tiene reglas anteriores que no incluyen{' '}
+              <span className="font-mono">match /system/license</span>. Publica el archivo{' '}
+              <span className="font-mono">firestore.rules</span> en{' '}
+              <strong>Firebase Console &rarr; Firestore Database &rarr; Reglas</strong> (base{' '}
+              <span className="font-mono">ai-studio-remixpackinglist-393e19a7-b257-4d39-9f22-eb21be62160c</span>) o ejecuta{' '}
+              <span className="font-mono">firebase deploy --only firestore:rules</span>.
+            </p>
+          }
+        />
+      )}
 
       {errorMsg && (
         <AlertBanner type="error" title="Error de Licencia" message={errorMsg} onClose={() => setErrorMsg(null)} />

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState, useCallback } from 'react';
 import { doc, onSnapshot, setDoc, Timestamp } from 'firebase/firestore';
+import { onAuthStateChanged, sendEmailVerification } from 'firebase/auth';
 import { db, auth, getLocalMode } from '../firebase';
 import { useAuth } from './AuthContext';
 import { LicenseState } from '../types';
@@ -13,6 +14,8 @@ interface LicenseContextValue {
   enforced: boolean;
   hasLicenseDoc: boolean;
   isLoading: boolean;
+  syncError: string | null;
+  isEmailVerified: boolean;
   startDate: Date | null;
   validUntil: Date | null;
   graceDays: number;
@@ -25,6 +28,8 @@ interface LicenseContextValue {
   readOnlyMessage: string;
   updatedAt: string | null;
   updatedBy: string | null;
+  sendOwnerVerificationEmail: () => Promise<void>;
+  refreshOwnerVerification: () => Promise<boolean>;
   extendLicenseBy30Days: (options?: {
     graceDays?: number;
     contactInfo?: string;
@@ -61,15 +66,38 @@ function parseTimestampToDate(value: any): Date | null {
   return null;
 }
 
+function formatLicenseWriteError(err: any, isEmailVerifiedNow: boolean): Error {
+  if (err?.code === 'permission-denied' || String(err?.message || '').toLowerCase().includes('insufficient permissions')) {
+    if (!isEmailVerifiedNow) {
+      return new Error(
+        `Tu correo (${LICENSE_OWNER_EMAIL}) aún no figura como verificado en Firebase Auth (email_verified = false). Envía el enlace de verificación desde el botón superior, confírmalo en tu correo y luego pulsa "Ya verifiqué mi correo".`
+      );
+    }
+    return new Error(
+      'Permisos insuficientes en Firestore para escribir system/license. Publica el archivo firestore.rules actualizado en Firebase Console > Firestore Database > Reglas (o ejecuta "firebase deploy --only firestore:rules").'
+    );
+  }
+  return err instanceof Error ? err : new Error(String(err || 'Error escribiendo system/license'));
+}
+
 export function LicenseProvider({ children }: { children: React.ReactNode }) {
   const { currentUser } = useAuth();
   const [rawLicense, setRawLicense] = useState<Record<string, any> | null>(null);
   const [hasLicenseDoc, setHasLicenseDoc] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [isEmailVerified, setIsEmailVerified] = useState<boolean>(() => Boolean(auth.currentUser?.emailVerified));
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const userEmail = (currentUser?.email || '').trim().toLowerCase();
   const isOwner = userEmail === LICENSE_OWNER_EMAIL;
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setIsEmailVerified(Boolean(fbUser?.emailVerified));
+    });
+    return () => unsub();
+  }, []);
 
   // Keep clock fresh every minute so expiration or grace transitions happen automatically
   useEffect(() => {
@@ -83,15 +111,18 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     if (!currentUser || getLocalMode()) {
       setRawLicense(null);
       setHasLicenseDoc(false);
+      setSyncError(null);
       setIsLoading(false);
       return;
     }
 
     setIsLoading(true);
+    setSyncError(null);
     const licenseRef = doc(db, 'system', 'license');
     const unsub = onSnapshot(
       licenseRef,
       (snap) => {
+        setSyncError(null);
         if (snap.exists()) {
           setHasLicenseDoc(true);
           setRawLicense(snap.data() || {});
@@ -104,6 +135,7 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
       },
       (err: any) => {
         console.warn('Error observando system/license:', err?.code || err?.message || err);
+        setSyncError(err?.code || err?.message || 'permission-denied');
         setIsLoading(false);
       }
     );
@@ -233,6 +265,22 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     };
   }, [hasLicenseDoc, rawLicense, nowMs]);
 
+  const sendOwnerVerificationEmail = useCallback(async () => {
+    if (!isOwner || !auth.currentUser) {
+      throw new Error('Debes iniciar sesión con la cuenta del propietario.');
+    }
+    await sendEmailVerification(auth.currentUser);
+  }, [isOwner]);
+
+  const refreshOwnerVerification = useCallback(async () => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    const verified = Boolean(auth.currentUser.emailVerified);
+    setIsEmailVerified(verified);
+    return verified;
+  }, []);
+
   const extendLicenseBy30Days = useCallback(
     async (options?: { graceDays?: number; contactInfo?: string; enforced?: boolean }) => {
       if (!isOwner) {
@@ -255,19 +303,24 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
       const enforcedValue =
         typeof options?.enforced === 'boolean' ? options.enforced : computed.enforced;
 
-      await setDoc(
-        doc(db, 'system', 'license'),
-        {
-          enforced: enforcedValue,
-          validUntil: Timestamp.fromDate(nextValidUntil),
-          graceDays: graceDaysValue,
-          contactInfo: contactInfoValue,
-          updatedAt: new Date().toISOString(),
-          updatedBy: LICENSE_OWNER_EMAIL
-        },
-        { merge: true }
-      );
+      try {
+        await setDoc(
+          doc(db, 'system', 'license'),
+          {
+            enforced: enforcedValue,
+            validUntil: Timestamp.fromDate(nextValidUntil),
+            graceDays: graceDaysValue,
+            contactInfo: contactInfoValue,
+            updatedAt: new Date().toISOString(),
+            updatedBy: LICENSE_OWNER_EMAIL
+          },
+          { merge: true }
+        );
+      } catch (err: any) {
+        throw formatLicenseWriteError(err, Boolean(auth.currentUser?.emailVerified));
+      }
 
+      setSyncError(null);
       setNowMs(Date.now());
       return nextValidUntil;
     },
@@ -285,19 +338,24 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
 
       const targetValidUntil = computed.validUntil || new Date(Date.now() + 30 * MS_PER_DAY);
 
-      await setDoc(
-        doc(db, 'system', 'license'),
-        {
-          enforced: Boolean(nextEnforced),
-          validUntil: Timestamp.fromDate(targetValidUntil),
-          graceDays: computed.graceDays,
-          contactInfo: computed.contactInfo,
-          updatedAt: new Date().toISOString(),
-          updatedBy: LICENSE_OWNER_EMAIL
-        },
-        { merge: true }
-      );
+      try {
+        await setDoc(
+          doc(db, 'system', 'license'),
+          {
+            enforced: Boolean(nextEnforced),
+            validUntil: Timestamp.fromDate(targetValidUntil),
+            graceDays: computed.graceDays,
+            contactInfo: computed.contactInfo,
+            updatedAt: new Date().toISOString(),
+            updatedBy: LICENSE_OWNER_EMAIL
+          },
+          { merge: true }
+        );
+      } catch (err: any) {
+        throw formatLicenseWriteError(err, Boolean(auth.currentUser?.emailVerified));
+      }
 
+      setSyncError(null);
       setNowMs(Date.now());
     },
     [isOwner, computed.validUntil, computed.graceDays, computed.contactInfo]
@@ -327,19 +385,24 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
       const safeGraceDays =
         Number.isFinite(graceDays) && graceDays >= 0 ? Math.floor(graceDays) : DEFAULT_GRACE_DAYS;
 
-      await setDoc(
-        doc(db, 'system', 'license'),
-        {
-          enforced: Boolean(enforced),
-          validUntil: Timestamp.fromDate(validUntil),
-          graceDays: safeGraceDays,
-          contactInfo: contactInfo.trim(),
-          updatedAt: new Date().toISOString(),
-          updatedBy: LICENSE_OWNER_EMAIL
-        },
-        { merge: true }
-      );
+      try {
+        await setDoc(
+          doc(db, 'system', 'license'),
+          {
+            enforced: Boolean(enforced),
+            validUntil: Timestamp.fromDate(validUntil),
+            graceDays: safeGraceDays,
+            contactInfo: contactInfo.trim(),
+            updatedAt: new Date().toISOString(),
+            updatedBy: LICENSE_OWNER_EMAIL
+          },
+          { merge: true }
+        );
+      } catch (err: any) {
+        throw formatLicenseWriteError(err, Boolean(auth.currentUser?.emailVerified));
+      }
 
+      setSyncError(null);
       setNowMs(Date.now());
     },
     [isOwner]
@@ -354,9 +417,13 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     ...computed,
     hasLicenseDoc,
     isLoading,
+    syncError,
+    isEmailVerified,
     isOwner,
     isReadOnly,
     readOnlyMessage,
+    sendOwnerVerificationEmail,
+    refreshOwnerVerification,
     extendLicenseBy30Days,
     toggleEnforced,
     saveLicenseConfig
