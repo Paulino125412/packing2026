@@ -18,3 +18,7 @@ bun.lockb
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# Capturas y artefactos temporales de AI Studio (no publicar ni versionar)
+public/assets/aistudio/
+assets/.aistudio/

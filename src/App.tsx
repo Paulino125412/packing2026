@@ -1606,36 +1606,89 @@ export default function App() {
 
         {/* Content Body Wrapper */}
         <main className="flex-1 min-h-0 p-5 sm:p-7 overflow-y-auto space-y-5 transition-all">
-          {/* License Status Banners */}
-          {!isLocal && hasLicenseDoc && !licenseEnforced && !dismissedInfoLicenseBanner && (
-            <AlertBanner
-              type="info"
+          {/* Admin-only License Control Strip (shown only to owner when enforced = false) */}
+          {!isLocal && isLicenseOwner && hasLicenseDoc && !licenseEnforced && !dismissedInfoLicenseBanner && (
+            <section
               id="license-info-banner"
-              title="Información de licencia"
-              onClose={() => setDismissedInfoLicenseBanner(true)}
-              message={
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                  {licenseStartDate && (
-                    <span>
-                      Inicio: <strong>{licenseStartDate.toLocaleDateString('es-PE')}</strong>
-                    </span>
-                  )}
-                  {licenseValidUntil && (
-                    <span>
-                      Vencimiento referencial: <strong>{licenseValidUntil.toLocaleDateString('es-PE')}</strong>
-                    </span>
-                  )}
-                  {licenseContactInfo && (
-                    <span>
-                      Contacto: <span className="font-mono">{licenseContactInfo}</span>
-                    </span>
-                  )}
-                  {!licenseStartDate && !licenseValidUntil && !licenseContactInfo && (
-                    <span>Licencia activa en modo informativo.</span>
-                  )}
+              aria-label="Resumen de licencia para administrador"
+              className="no-print bg-app-surface border border-app-border rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                <div className="w-8 h-8 rounded-lg bg-app-bg border border-app-border flex items-center justify-center shrink-0 text-app-primary">
+                  <ShieldCheck size={16} />
                 </div>
-              }
-            />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-app-text">
+                    Control de licencia · Vista exclusiva de administrador
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-app-text/70 mt-0.5 tabular-nums">
+                    <span>
+                      {licenseDaysRemaining !== null && licenseDaysRemaining <= 0
+                        ? 'Fecha cumplida (lista para activar bloqueo)'
+                        : 'Modo informativo (sin bloqueo)'}
+                    </span>
+                    {licenseValidUntil && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          Vencimiento:{' '}
+                          <strong className="font-mono text-app-text">
+                            {licenseValidUntil.toLocaleDateString('es-PE')}
+                          </strong>
+                        </span>
+                      </>
+                    )}
+                    {licenseDaysRemaining !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={
+                            licenseDaysRemaining <= 0
+                              ? 'font-semibold text-amber-600 dark:text-amber-400'
+                              : licenseDaysRemaining <= 7
+                              ? 'font-semibold text-amber-600 dark:text-amber-400'
+                              : ''
+                          }
+                        >
+                          {licenseDaysRemaining > 0
+                            ? `Faltan ${licenseDaysRemaining} día(s)`
+                            : licenseDaysRemaining === 0
+                            ? 'Vence hoy'
+                            : `Venció hace ${Math.abs(licenseDaysRemaining)} día(s)`}
+                        </span>
+                      </>
+                    )}
+                    {licenseContactInfo && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate max-w-[220px]">
+                          Contacto: <span className="font-mono">{licenseContactInfo}</span>
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('license')}
+                  className="px-3 py-1.5 rounded-lg bg-app-primary hover:bg-app-primary/90 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Gestionar licencia
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedInfoLicenseBanner(true)}
+                  className="p-1.5 rounded-lg text-app-text/55 hover:text-app-text hover:bg-app-bg border border-transparent hover:border-app-border transition-colors cursor-pointer shrink-0"
+                  title="Ocultar aviso en esta sesión"
+                  aria-label="Ocultar aviso de licencia en esta sesión"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </section>
           )}
 
           {!isLocal && hasLicenseDoc && licenseEnforced && licenseState === 'active' && licenseDaysRemaining !== null && licenseDaysRemaining <= 7 && (

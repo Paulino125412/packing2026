@@ -89,23 +89,38 @@ test.describe('Reglas de Seguridad de Firestore (firestore.rules)', () => {
   test('un usuario común sí puede leer su propio perfil users/{uid}', async () => {
     if (!testEnv) return;
 
-    await testEnv.withSecurityRulesDisabled(async (context) => {
-      const db = context.firestore();
-      await setDoc(doc(db, 'users', 'alice'), {
-        name: 'Alice User',
-        email: 'alice@empresa.com',
-        role: 'almacen',
-        status: 'active',
-        permissions: {},
-        createdAt: new Date().toISOString()
+    const limaNow = new Date(Date.now() - 5 * 60 * 60 * 1000).getUTCHours();
+    const envToUse = (limaNow >= 6 && limaNow < 20)
+      ? testEnv
+      : await createTimeMockedTestEnv(Date.UTC(2026, 11, 17, 19, 0, 0), 'own-profile');
+
+    try {
+      if (envToUse !== testEnv) {
+        await envToUse.clearFirestore();
+      }
+
+      await envToUse.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        await setDoc(doc(db, 'users', 'alice'), {
+          name: 'Alice User',
+          email: 'alice@empresa.com',
+          role: 'almacen',
+          status: 'active',
+          permissions: {},
+          createdAt: new Date().toISOString()
+        });
       });
-    });
 
-    const aliceContext = testEnv.authenticatedContext('alice');
-    const aliceDb = aliceContext.firestore();
+      const aliceContext = envToUse.authenticatedContext('alice');
+      const aliceDb = aliceContext.firestore();
 
-    // Alice lee su propio documento
-    await assertSucceeds(getDoc(doc(aliceDb, 'users', 'alice')));
+      // Alice lee su propio documento
+      await assertSucceeds(getDoc(doc(aliceDb, 'users', 'alice')));
+    } finally {
+      if (envToUse !== testEnv) {
+        await envToUse.cleanup();
+      }
+    }
   });
 
   // 3. Un usuario común no puede cambiar su propio role, status ni permissions
@@ -234,56 +249,71 @@ test.describe('Reglas de Seguridad de Firestore (firestore.rules)', () => {
   test('un contador debe avanzar de forma creciente y no puede retroceder ni repetirse para operadores', async () => {
     if (!testEnv) return;
 
-    // Configurar usuario no-admin con permiso packingListCreate y contador inicial en 10
-    await testEnv.withSecurityRulesDisabled(async (context) => {
-      const db = context.firestore();
-      await setDoc(doc(db, 'users', 'operator'), {
-        name: 'Operador Packing',
-        email: 'operador@empresa.com',
-        role: 'almacen',
-        status: 'active',
-        permissions: { packingListCreate: true },
-        createdAt: new Date().toISOString()
+    const limaNow = new Date(Date.now() - 5 * 60 * 60 * 1000).getUTCHours();
+    const envToUse = (limaNow >= 6 && limaNow < 20)
+      ? testEnv
+      : await createTimeMockedTestEnv(Date.UTC(2026, 11, 17, 19, 0, 0), 'counter-inc');
+
+    try {
+      if (envToUse !== testEnv) {
+        await envToUse.clearFirestore();
+      }
+
+      // Configurar usuario no-admin con permiso packingListCreate y contador inicial en 10
+      await envToUse.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        await setDoc(doc(db, 'users', 'operator'), {
+          name: 'Operador Packing',
+          email: 'operador@empresa.com',
+          role: 'almacen',
+          status: 'active',
+          permissions: { packingListCreate: true },
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'counters', 'packingListNo'), {
+          currentValue: 10,
+          updatedAt: new Date().toISOString()
+        });
       });
-      await setDoc(doc(db, 'counters', 'packingListNo'), {
-        currentValue: 10,
+
+      const opContext = envToUse.authenticatedContext('operator');
+      const opDb = opContext.firestore();
+
+      // Incremento normal +1 (10 -> 11) permitido para el operador
+      await assertSucceeds(updateDoc(doc(opDb, 'counters', 'packingListNo'), {
+        currentValue: 11,
         updatedAt: new Date().toISOString()
-      });
-    });
+      }));
 
-    const opContext = testEnv.authenticatedContext('operator');
-    const opDb = opContext.firestore();
+      // Salto creciente (11 -> 15) permitido cuando el correlativo se resincroniza hacia adelante
+      await assertSucceeds(updateDoc(doc(opDb, 'counters', 'packingListNo'), {
+        currentValue: 15,
+        updatedAt: new Date().toISOString()
+      }));
 
-    // Incremento normal +1 (10 -> 11) permitido para el operador
-    await assertSucceeds(updateDoc(doc(opDb, 'counters', 'packingListNo'), {
-      currentValue: 11,
-      updatedAt: new Date().toISOString()
-    }));
+      // Repetir el mismo valor (15 -> 15) o retroceder (15 -> 9) RECHAZADO para el operador
+      await assertFails(updateDoc(doc(opDb, 'counters', 'packingListNo'), {
+        currentValue: 15,
+        updatedAt: new Date().toISOString()
+      }));
+      await assertFails(updateDoc(doc(opDb, 'counters', 'packingListNo'), {
+        currentValue: 9,
+        updatedAt: new Date().toISOString()
+      }));
 
-    // Salto creciente (11 -> 15) permitido cuando el correlativo se resincroniza hacia adelante
-    await assertSucceeds(updateDoc(doc(opDb, 'counters', 'packingListNo'), {
-      currentValue: 15,
-      updatedAt: new Date().toISOString()
-    }));
+      // Administrador sí puede actualizar >= (15 -> 50) para corrección o reconciliación
+      const adminContext = envToUse.authenticatedContext('admin_user', { admin: true });
+      const adminDb = adminContext.firestore();
 
-    // Repetir el mismo valor (15 -> 15) o retroceder (15 -> 9) RECHAZADO para el operador
-    await assertFails(updateDoc(doc(opDb, 'counters', 'packingListNo'), {
-      currentValue: 15,
-      updatedAt: new Date().toISOString()
-    }));
-    await assertFails(updateDoc(doc(opDb, 'counters', 'packingListNo'), {
-      currentValue: 9,
-      updatedAt: new Date().toISOString()
-    }));
-
-    // Administrador sí puede actualizar >= (15 -> 50) para corrección o reconciliación
-    const adminContext = testEnv.authenticatedContext('admin_user', { admin: true });
-    const adminDb = adminContext.firestore();
-
-    await assertSucceeds(updateDoc(doc(adminDb, 'counters', 'packingListNo'), {
-      currentValue: 50,
-      updatedAt: new Date().toISOString()
-    }));
+      await assertSucceeds(updateDoc(doc(adminDb, 'counters', 'packingListNo'), {
+        currentValue: 50,
+        updatedAt: new Date().toISOString()
+      }));
+    } finally {
+      if (envToUse !== testEnv) {
+        await envToUse.cleanup();
+      }
+    }
   });
 
   // 7. Un usuario sin permiso packingListCreate ni salesOrdersCreate no puede escribir contadores
@@ -1587,4 +1617,107 @@ test.describe('Reglas de Seguridad de Firestore (firestore.rules)', () => {
       await env.cleanup();
     }
   });
+
+  // 25-27. Pruebas de transacción grande (N = 10, 25, 40 documentos de inventory + 1 packinglist + 1 counter)
+  for (const rollCount of [10, 25, 40]) {
+    test(`transacción grande con packingListCreate y licencia vigente actualiza N=${rollCount} rollos + 1 packinglist + 1 counter`, async () => {
+      const nowMs = Date.UTC(2026, 11, 20, 17, 0, 0); // 12:00 Lima
+      const env = await createTimeMockedTestEnv(nowMs, `lic-tx-n${rollCount}`);
+
+      try {
+        await env.clearFirestore();
+        await env.withSecurityRulesDisabled(async (context) => {
+          const db = context.firestore();
+          await setDoc(doc(db, 'system', 'license'), {
+            enforced: true,
+            validUntil: Timestamp.fromMillis(nowMs + 15 * 86400000),
+            graceDays: 7,
+            contactInfo: 'Yape 999-888-777'
+          });
+          await setDoc(doc(db, 'users', 'op_bulk_tx'), {
+            name: 'Operador Transacción Grande',
+            email: 'bulk_tx@empresa.com',
+            role: 'almacen',
+            status: 'active',
+            permissions: { packingListCreate: true },
+            createdAt: new Date().toISOString()
+          });
+          await setDoc(doc(db, 'counters', 'packingListNo'), {
+            currentValue: 100,
+            updatedAt: new Date().toISOString()
+          });
+
+          for (let i = 1; i <= rollCount; i++) {
+            await setDoc(doc(db, 'inventory', `roll_bulk_${i}`), {
+              rollNumber: `R-BULK-${i}`,
+              articleId: 'art-1',
+              providerId: 'prov-1',
+              initialMeters: 100,
+              currentMeters: 100,
+              status: 'available',
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            });
+          }
+        });
+
+        const opDb = env.authenticatedContext('op_bulk_tx').firestore();
+
+        await assertSucceeds(runTransaction(opDb, async (tx) => {
+          const counterRef = doc(opDb, 'counters', 'packingListNo');
+          const plRef = doc(opDb, 'packinglists', `pl_bulk_n${rollCount}`);
+          const rollRefs = Array.from({ length: rollCount }, (_, idx) =>
+            doc(opDb, 'inventory', `roll_bulk_${idx + 1}`)
+          );
+
+          const counterSnap = await tx.get(counterRef);
+          const rollSnaps = await Promise.all(rollRefs.map((ref) => tx.get(ref)));
+
+          const nextVal = Number(counterSnap.data()?.currentValue || 0) + 1;
+          const nowIso = new Date().toISOString();
+
+          tx.set(counterRef, {
+            currentValue: nextVal,
+            updatedAt: nowIso
+          }, { merge: true });
+
+          tx.set(plRef, {
+            id: `pl_bulk_n${rollCount}`,
+            packingListNo: `PL-${String(nextVal).padStart(4, '0')}`,
+            type: 'corte',
+            clientId: 'cli-1',
+            sellerId: 'sel-1',
+            date: '2026-12-20',
+            items: rollRefs.map((_, idx) => ({
+              id: `item-${idx + 1}`,
+              rollId: `roll_bulk_${idx + 1}`,
+              rollNumber: `R-BULK-${idx + 1}`,
+              articleId: 'art-1',
+              providerId: 'prov-1',
+              meters: 10,
+              lot: '',
+              partida: '',
+              tono: ''
+            })),
+            totalMeters: rollCount * 10,
+            totalRollsOrCuts: rollCount,
+            importantNotice: 'Revisar el rollo antes de cortar y conservar la etiqueta.',
+            createdAt: nowIso,
+            appVersion: '2.6r'
+          });
+
+          rollRefs.forEach((ref, idx) => {
+            const prevMeters = Number(rollSnaps[idx].data()?.currentMeters || 0);
+            tx.update(ref, {
+              currentMeters: prevMeters - 10,
+              status: 'partially_sold',
+              updatedAt: nowIso
+            });
+          });
+        }));
+      } finally {
+        await env.cleanup();
+      }
+    });
+  }
 });

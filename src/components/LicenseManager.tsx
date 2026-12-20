@@ -11,8 +11,11 @@ import {
   PhoneCall,
   Info,
   MailCheck,
-  RefreshCw
+  RefreshCw,
+  Mail,
+  Send
 } from 'lucide-react';
+import { auth } from '../firebase';
 import { useLicense, LICENSE_OWNER_EMAIL } from '../context/LicenseContext';
 import { useToast } from '../context/ToastContext';
 import AlertBanner from './AlertBanner';
@@ -60,6 +63,13 @@ export default function LicenseManager() {
   const [togglingEnforced, setTogglingEnforced] = useState(false);
   const [sendingVerify, setSendingVerify] = useState(false);
   const [refreshingVerify, setRefreshingVerify] = useState(false);
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [notifyStatus, setNotifyStatus] = useState<{
+    recipientEmail: string;
+    providerConfigured: boolean;
+    provider: string | null;
+    alertsSent: Record<string, string>;
+  } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -70,6 +80,66 @@ export default function LicenseManager() {
       setValidUntilInput(toLocalDateTimeInputValue(validUntil));
     }
   }, [enforced, graceDays, contactInfo, validUntil]);
+
+  const loadNotifyStatus = async () => {
+    try {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !isOwner || !isEmailVerified) return;
+      const idToken = await fbUser.getIdToken();
+      const resp = await fetch('/api/license/notify-status', {
+        headers: { Authorization: `Bearer ${idToken}` }
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data?.success) {
+        setNotifyStatus({
+          recipientEmail: data.recipientEmail || LICENSE_OWNER_EMAIL,
+          providerConfigured: Boolean(data.providerConfigured),
+          provider: data.provider || null,
+          alertsSent: data.alertsSent || {}
+        });
+      }
+    } catch {
+      // Ignore silent status load error
+    }
+  };
+
+  useEffect(() => {
+    loadNotifyStatus();
+  }, [isOwner, isEmailVerified]);
+
+  const handleSendTestEmail = async () => {
+    setSendingTestEmail(true);
+    setErrorMsg(null);
+    try {
+      const fbUser = auth.currentUser;
+      if (!fbUser) {
+        throw new Error('Debes iniciar sesión con tu cuenta propietaria.');
+      }
+      const idToken = await fbUser.getIdToken();
+      const resp = await fetch('/api/license/test-email', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json'
+        }
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || 'No se pudo enviar el correo de prueba.');
+      }
+      toast.success(data.message || `Correo de prueba enviado a ${LICENSE_OWNER_EMAIL}.`, {
+        title: 'Correo de Prueba Enviado'
+      });
+      loadNotifyStatus();
+    } catch (err: any) {
+      const msg = err?.message || 'Error enviando correo de prueba.';
+      setErrorMsg(msg);
+      toast.error(msg, { title: 'Envío de Correo' });
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
 
   if (!isOwner) {
     return (
@@ -529,6 +599,82 @@ export default function LicenseManager() {
           </button>
         </div>
       </form>
+
+      {/* Email Stage Notifications Card */}
+      <div className="bg-app-surface border border-app-border rounded-xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-app-border pb-3">
+          <div className="flex items-start gap-2.5">
+            <Mail size={18} className="text-app-primary mt-0.5 shrink-0" />
+            <div>
+              <h3 className="text-xs font-bold text-app-text uppercase tracking-wider">
+                Notificaciones por Correo (Solo por Etapas)
+              </h3>
+              <p className="text-[11px] text-app-text/65 mt-0.5">
+                Envía 1 correo único por etapa al destinatario principal{' '}
+                <span className="font-mono font-semibold text-app-text">
+                  {notifyStatus?.recipientEmail || LICENSE_OWNER_EMAIL}
+                </span>
+                , sin repetir envíos diarios.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSendTestEmail}
+            disabled={sendingTestEmail || !isEmailVerified}
+            id="btn-test-license-email"
+            className="px-3.5 py-2 rounded-lg border border-app-border bg-app-bg hover:bg-app-surface text-app-text text-xs font-semibold flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+          >
+            <Send size={13} />
+            {sendingTestEmail ? 'Enviando prueba...' : 'Enviar correo de prueba'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="p-3 rounded-lg bg-app-bg/70 border border-app-border/70">
+            <div className="font-semibold text-app-text">Etapa 1 · Aviso previo</div>
+            <p className="text-[11px] text-app-text/65 mt-1">
+              7 días o menos antes del vencimiento configurado (<span className="font-mono">validUntil</span>).
+            </p>
+          </div>
+          <div className="p-3 rounded-lg bg-app-bg/70 border border-app-border/70">
+            <div className="font-semibold text-app-text">Etapa 2 · Vencimiento / Gracia</div>
+            <p className="text-[11px] text-app-text/65 mt-1">
+              Al cumplirse la fecha de vencimiento (aviso para renovar o activar bloqueo).
+            </p>
+          </div>
+          <div className="p-3 rounded-lg bg-app-bg/70 border border-app-border/70">
+            <div className="font-semibold text-app-text">Etapa 3 · Expirada</div>
+            <p className="text-[11px] text-app-text/65 mt-1">
+              Al vencer los días de gracia (aviso para activar modo solo lectura o extender 30 días).
+            </p>
+          </div>
+        </div>
+
+        <div className="text-[11px] text-app-text/75 flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div>
+            Estado del servicio de correo:{' '}
+            {notifyStatus === null ? (
+              <span className="font-mono text-app-text/60">Comprobando...</span>
+            ) : notifyStatus.providerConfigured ? (
+              <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                Configurado ({notifyStatus.provider})
+              </span>
+            ) : (
+              <span className="font-semibold text-amber-600 dark:text-amber-400">
+                Pendiente de credenciales en servidor (<span className="font-mono">GMAIL_USER</span> +{' '}
+                <span className="font-mono">GMAIL_APP_PASSWORD</span> o <span className="font-mono">RESEND_API_KEY</span>)
+              </span>
+            )}
+          </div>
+          {notifyStatus && Object.keys(notifyStatus.alertsSent || {}).length > 0 && (
+            <div className="font-mono tabular-nums text-[11px] text-app-text/60">
+              Etapas enviadas registradas: {Object.keys(notifyStatus.alertsSent).length}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

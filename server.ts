@@ -1,6 +1,7 @@
 import express from "express";
 import path from "path";
 import crypto from "node:crypto";
+import nodemailer from "nodemailer";
 import { createServer as createViteServer } from "vite";
 import { initializeApp as initAdminApp, getApps as getAdminApps, applicationDefault } from "firebase-admin/app";
 import { getAuth as getAdminAuth } from "firebase-admin/auth";
@@ -313,6 +314,499 @@ async function getLicenseWriteStatus(firestore: FirebaseFirestore.Firestore): Pr
     return { state: 'grace', contactInfo };
   }
   return { state: 'readonly', contactInfo };
+}
+
+type LicenseAlertStage = 'upcoming_7d' | 'grace_or_due' | 'expired_readonly';
+
+const inMemorySentAlerts = new Map<string, string>();
+const inFlightAlertLocks = new Set<string>();
+const testEmailRateLimitMap = new Map<string, { count: number; resetTime: number }>();
+let lastCheckNotifyRunAt = 0;
+
+function getLicenseAlertRecipient(): string {
+  const configured = (process.env.LICENSE_ALERT_EMAIL || '').trim().toLowerCase();
+  return configured || LICENSE_OWNER_EMAIL;
+}
+
+function escapeHtml(text: string): string {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getEmailProviderInfo(): {
+  configured: boolean;
+  provider: 'resend' | 'gmail' | 'smtp' | null;
+} {
+  if ((process.env.RESEND_API_KEY || '').trim()) {
+    return { configured: true, provider: 'resend' };
+  }
+  if ((process.env.GMAIL_USER || '').trim() && (process.env.GMAIL_APP_PASSWORD || '').trim()) {
+    return { configured: true, provider: 'gmail' };
+  }
+  if (
+    (process.env.SMTP_HOST || '').trim() &&
+    (process.env.SMTP_USER || '').trim() &&
+    (process.env.SMTP_PASS || '').trim()
+  ) {
+    return { configured: true, provider: 'smtp' };
+  }
+  return { configured: false, provider: null };
+}
+
+async function sendLicenseAlertEmail(params: {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{ sent: boolean; provider: string | null; error?: string }> {
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  if (resendKey) {
+    const from = (process.env.RESEND_FROM || 'Control Almacén <onboarding@resend.dev>').trim();
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from,
+        to: [params.to],
+        subject: params.subject,
+        text: params.text,
+        html: params.html
+      })
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      throw new Error(`Resend HTTP ${resp.status}: ${errBody.slice(0, 200)}`);
+    }
+    return { sent: true, provider: 'resend' };
+  }
+
+  const gmailUser = (process.env.GMAIL_USER || '').trim();
+  const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').trim();
+  if (gmailUser && gmailPass) {
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: { user: gmailUser, pass: gmailPass }
+    });
+    await transporter.sendMail({
+      from: (process.env.SMTP_FROM || `"Control Almacén WMS" <${gmailUser}>`).trim(),
+      to: params.to,
+      subject: params.subject,
+      text: params.text,
+      html: params.html
+    });
+    return { sent: true, provider: 'gmail' };
+  }
+
+  const smtpHost = (process.env.SMTP_HOST || '').trim();
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || '').trim();
+  if (smtpHost && smtpUser && smtpPass) {
+    const port = Number(process.env.SMTP_PORT || 465);
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: Number.isFinite(port) && port > 0 ? port : 465,
+      secure: port === 465,
+      auth: { user: smtpUser, pass: smtpPass }
+    });
+    await transporter.sendMail({
+      from: (process.env.SMTP_FROM || `"Control Almacén WMS" <${smtpUser}>`).trim(),
+      to: params.to,
+      subject: params.subject,
+      text: params.text,
+      html: params.html
+    });
+    return { sent: true, provider: 'smtp' };
+  }
+
+  return {
+    sent: false,
+    provider: null,
+    error: 'Falta configurar credenciales de envío (GMAIL_USER + GMAIL_APP_PASSWORD, SMTP_* o RESEND_API_KEY).'
+  };
+}
+
+function parseFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('timestampValue' in val) return String(val.timestampValue);
+  if ('nullValue' in val) return null;
+  if ('mapValue' in val) {
+    const out: Record<string, any> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = parseFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function readLicenseDocServerOrRest(callerIdToken?: string): Promise<{
+  exists: boolean;
+  data: Record<string, any>;
+  source: 'admin' | 'rest';
+} | null> {
+  try {
+    const firestore = getDb();
+    const snap = await firestore.collection('system').doc('license').get();
+    if (!snap.exists) {
+      return { exists: false, data: {}, source: 'admin' };
+    }
+    return { exists: true, data: snap.data() || {}, source: 'admin' };
+  } catch (adminErr: any) {
+    if (!callerIdToken) {
+      console.warn('No se pudo leer system/license con Admin SDK:', adminErr?.message || adminErr);
+      return null;
+    }
+  }
+
+  try {
+    const dbId = (firebaseConfig as any).firestoreDatabaseId || '(default)';
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(dbId)}/documents/system/license`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${callerIdToken}` }
+    });
+    if (resp.status === 404) {
+      return { exists: false, data: {}, source: 'rest' };
+    }
+    if (!resp.ok) {
+      return null;
+    }
+    const json: any = await resp.json();
+    const fields = json?.fields || {};
+    const parsed: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      parsed[k] = parseFirestoreRestValue(v);
+    }
+    return { exists: true, data: parsed, source: 'rest' };
+  } catch {
+    return null;
+  }
+}
+
+async function persistSentAlertMarker(params: {
+  stageKey: string;
+  sentAtIso: string;
+  existingAlerts: Record<string, any>;
+  callerIdToken?: string;
+  isVerifiedOwner?: boolean;
+}) {
+  const nextAlerts: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params.existingAlerts || {})) {
+    if (typeof v === 'string') {
+      nextAlerts[k] = v;
+    }
+  }
+  nextAlerts[params.stageKey] = params.sentAtIso;
+
+  try {
+    const firestore = getDb();
+    await firestore.collection('system').doc('license').set({ alertsSent: nextAlerts }, { merge: true });
+    return;
+  } catch {
+    // Fallback via REST only when the caller is the verified license owner
+  }
+
+  if (params.callerIdToken && params.isVerifiedOwner) {
+    try {
+      const dbId = (firebaseConfig as any).firestoreDatabaseId || '(default)';
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents/system/license?updateMask.fieldPaths=alertsSent`;
+
+      const mapFields: Record<string, { stringValue: string }> = {};
+      for (const [k, v] of Object.entries(nextAlerts)) {
+        mapFields[k] = { stringValue: v };
+      }
+
+      await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${params.callerIdToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          fields: {
+            alertsSent: {
+              mapValue: { fields: mapFields }
+            }
+          }
+        })
+      });
+    } catch (restErr: any) {
+      console.warn('No se pudo persistir alertsSent vía REST:', restErr?.message || restErr);
+    }
+  }
+}
+
+function resolveLicenseNotificationStage(licData: Record<string, any>, nowMs: number): {
+  stage: LicenseAlertStage | null;
+  stageKey: string | null;
+  validUntilMs: number | null;
+  graceDays: number;
+  enforced: boolean;
+  daysRemaining: number | null;
+} {
+  const validUntilMs = extractTimestampMillis(licData.validUntil);
+  const enforced = licData.enforced === true;
+  const graceDays =
+    typeof licData.graceDays === 'number' && licData.graceDays >= 0 ? licData.graceDays : 7;
+
+  if (validUntilMs === null) {
+    return { stage: null, stageKey: null, validUntilMs: null, graceDays, enforced, daysRemaining: null };
+  }
+
+  const diffMs = validUntilMs - nowMs;
+  const graceEndsMs = validUntilMs + graceDays * MS_PER_DAY;
+  const cycleDate = new Date(validUntilMs).toISOString().slice(0, 10);
+
+  let stage: LicenseAlertStage | null = null;
+  if (diffMs > 0 && diffMs <= 7 * MS_PER_DAY) {
+    stage = 'upcoming_7d';
+  } else if (diffMs <= 0 && nowMs <= graceEndsMs) {
+    stage = 'grace_or_due';
+  } else if (nowMs > graceEndsMs) {
+    stage = 'expired_readonly';
+  }
+
+  const daysRemaining = Math.ceil(diffMs / MS_PER_DAY);
+  const stageKey = stage ? `${cycleDate}__${stage}` : null;
+
+  return { stage, stageKey, validUntilMs, graceDays, enforced, daysRemaining };
+}
+
+function buildStageEmailContent(params: {
+  stage: LicenseAlertStage;
+  validUntilMs: number;
+  graceDays: number;
+  enforced: boolean;
+  daysRemaining: number | null;
+  contactInfo: string;
+}): { subject: string; text: string; html: string } {
+  const validDateStr = new Date(params.validUntilMs).toLocaleString('es-PE', { timeZone: 'America/Lima' });
+  const graceEndStr = new Date(params.validUntilMs + params.graceDays * MS_PER_DAY).toLocaleString('es-PE', {
+    timeZone: 'America/Lima'
+  });
+  const modeLabel = params.enforced
+    ? 'Bloqueo estricto ACTIVADO (enforced = true)'
+    : 'Modo informativo (enforced = false, listo para activar cuando decidas)';
+
+  let stageTitle = '';
+  let stageSummary = '';
+  let subject = '';
+
+  if (params.stage === 'upcoming_7d') {
+    const daysLeft = Math.max(0, params.daysRemaining ?? 0);
+    subject = `[Control Almacén] Aviso de licencia: ${daysLeft === 0 ? 'vence hoy' : `faltan ${daysLeft} día(s)`}`;
+    stageTitle = 'Etapa 1: Próxima a vencer';
+    stageSummary = `La licencia del sistema se acerca a su fecha de vencimiento (${validDateStr}). Si corresponde renovar o activar el control de bloqueo, puedes gestionarlo desde el módulo Licencia & Vigencia.`;
+  } else if (params.stage === 'grace_or_due') {
+    subject = params.enforced
+      ? '[Control Almacén] Licencia vencida: período de gracia iniciado'
+      : '[Control Almacén] Fecha de licencia alcanzada (lista para activar o renovar)';
+    stageTitle = 'Etapa 2: Fecha alcanzada / Período de gracia';
+    stageSummary = params.enforced
+      ? `La licencia venció el ${validDateStr}. El sistema entró en el período de gracia de ${params.graceDays} día(s) (hasta ${graceEndStr}) antes de pasar a modo solo lectura.`
+      : `La fecha referencial de licencia (${validDateStr}) fue alcanzada mientras está en modo informativo. Puedes activar el bloqueo (enforced = true) o extender 30 días desde Licencia & Vigencia.`;
+  } else {
+    subject = params.enforced
+      ? '[Control Almacén] Licencia vencida: sistema en modo solo lectura'
+      : '[Control Almacén] Licencia vencida: puedes activar bloqueo o extender 30 días';
+    stageTitle = 'Etapa 3: Licencia vencida';
+    stageSummary = params.enforced
+      ? `Se cumplió la fecha (${validDateStr}) y el período de gracia (${graceEndStr}). El sistema ya se encuentra en modo solo lectura para los usuarios hasta renovar/extender.`
+      : `Se cumplió la fecha referencial (${validDateStr}) y el plazo de gracia (${graceEndStr}). Actualmente enforced sigue desactivado; puedes activarlo en cualquier momento para pasar el sistema a solo lectura o extender 30 días.`;
+  }
+
+  const text = [
+    stageTitle,
+    '',
+    stageSummary,
+    '',
+    `Estado actual: ${modeLabel}`,
+    `Vencimiento configurado: ${validDateStr}`,
+    `Días de gracia: ${params.graceDays}`,
+    params.contactInfo ? `Contacto configurado: ${params.contactInfo}` : '',
+    '',
+    'Este aviso se envía una sola vez por etapa para evitar correos diarios.'
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const html = `
+    <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 20px; border: 1px solid #d8d3c7; border-radius: 10px; background: #faf9f6; color: #1c2b33;">
+      <h2 style="margin: 0 0 8px 0; font-size: 16px; color: #1c2b33;">${escapeHtml(stageTitle)}</h2>
+      <p style="margin: 0 0 14px 0; font-size: 13px; line-height: 1.5; color: #334155;">${escapeHtml(stageSummary)}</p>
+      <table style="width: 100%; border-collapse: collapse; font-size: 12px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px;">
+        <tr><td style="padding: 8px 10px; color: #64748b;">Estado</td><td style="padding: 8px 10px; font-weight: 600;">${escapeHtml(modeLabel)}</td></tr>
+        <tr><td style="padding: 8px 10px; color: #64748b; border-top: 1px solid #f1f5f9;">Vencimiento</td><td style="padding: 8px 10px; font-family: monospace; border-top: 1px solid #f1f5f9;">${escapeHtml(validDateStr)}</td></tr>
+        <tr><td style="padding: 8px 10px; color: #64748b; border-top: 1px solid #f1f5f9;">Días de gracia</td><td style="padding: 8px 10px; font-family: monospace; border-top: 1px solid #f1f5f9;">${params.graceDays}</td></tr>
+        ${
+          params.contactInfo
+            ? `<tr><td style="padding: 8px 10px; color: #64748b; border-top: 1px solid #f1f5f9;">Contacto</td><td style="padding: 8px 10px; border-top: 1px solid #f1f5f9;">${escapeHtml(params.contactInfo)}</td></tr>`
+            : ''
+        }
+      </table>
+      <p style="margin: 14px 0 0 0; font-size: 11px; color: #64748b;">
+        Notificación única por etapa para <strong>${escapeHtml(getLicenseAlertRecipient())}</strong> (no se envían recordatorios diarios repetidos).
+      </p>
+    </div>
+  `;
+
+  return { subject, text, html };
+}
+
+async function evaluateAndSendLicenseStageAlert(options: {
+  callerIdToken?: string;
+  isVerifiedOwner?: boolean;
+}): Promise<{
+  checked: boolean;
+  stage: LicenseAlertStage | null;
+  stageKey: string | null;
+  notified: boolean;
+  alreadySent: boolean;
+  configured: boolean;
+  reason?: string;
+}> {
+  const docRes = await readLicenseDocServerOrRest(options.callerIdToken);
+  if (!docRes) {
+    return {
+      checked: false,
+      stage: null,
+      stageKey: null,
+      notified: false,
+      alreadySent: false,
+      configured: getEmailProviderInfo().configured,
+      reason: 'license_unreadable'
+    };
+  }
+  if (!docRes.exists) {
+    return {
+      checked: true,
+      stage: null,
+      stageKey: null,
+      notified: false,
+      alreadySent: false,
+      configured: getEmailProviderInfo().configured,
+      reason: 'no_license_doc'
+    };
+  }
+
+  const licData = docRes.data || {};
+  const resolved = resolveLicenseNotificationStage(licData, Date.now());
+  if (!resolved.stage || !resolved.stageKey || resolved.validUntilMs === null) {
+    return {
+      checked: true,
+      stage: null,
+      stageKey: null,
+      notified: false,
+      alreadySent: false,
+      configured: getEmailProviderInfo().configured,
+      reason: 'no_active_alert_stage'
+    };
+  }
+
+  const alertsMap =
+    licData.alertsSent && typeof licData.alertsSent === 'object' ? licData.alertsSent : {};
+  if (inMemorySentAlerts.has(resolved.stageKey) || typeof alertsMap[resolved.stageKey] === 'string') {
+    return {
+      checked: true,
+      stage: resolved.stage,
+      stageKey: resolved.stageKey,
+      notified: false,
+      alreadySent: true,
+      configured: getEmailProviderInfo().configured
+    };
+  }
+
+  const providerInfo = getEmailProviderInfo();
+  if (!providerInfo.configured) {
+    return {
+      checked: true,
+      stage: resolved.stage,
+      stageKey: resolved.stageKey,
+      notified: false,
+      alreadySent: false,
+      configured: false,
+      reason: 'email_provider_not_configured'
+    };
+  }
+
+  if (inFlightAlertLocks.has(resolved.stageKey)) {
+    return {
+      checked: true,
+      stage: resolved.stage,
+      stageKey: resolved.stageKey,
+      notified: false,
+      alreadySent: true,
+      configured: true
+    };
+  }
+
+  inFlightAlertLocks.add(resolved.stageKey);
+  try {
+    const content = buildStageEmailContent({
+      stage: resolved.stage,
+      validUntilMs: resolved.validUntilMs,
+      graceDays: resolved.graceDays,
+      enforced: resolved.enforced,
+      daysRemaining: resolved.daysRemaining,
+      contactInfo: typeof licData.contactInfo === 'string' ? licData.contactInfo : ''
+    });
+
+    const recipient = getLicenseAlertRecipient();
+    const sendResult = await sendLicenseAlertEmail({
+      to: recipient,
+      subject: content.subject,
+      text: content.text,
+      html: content.html
+    });
+
+    if (!sendResult.sent) {
+      return {
+        checked: true,
+        stage: resolved.stage,
+        stageKey: resolved.stageKey,
+        notified: false,
+        alreadySent: false,
+        configured: false,
+        reason: sendResult.error
+      };
+    }
+
+    const sentAtIso = new Date().toISOString();
+    inMemorySentAlerts.set(resolved.stageKey, sentAtIso);
+    await persistSentAlertMarker({
+      stageKey: resolved.stageKey,
+      sentAtIso,
+      existingAlerts: alertsMap,
+      callerIdToken: options.callerIdToken,
+      isVerifiedOwner: options.isVerifiedOwner
+    });
+
+    return {
+      checked: true,
+      stage: resolved.stage,
+      stageKey: resolved.stageKey,
+      notified: true,
+      alreadySent: false,
+      configured: true
+    };
+  } finally {
+    inFlightAlertLocks.delete(resolved.stageKey);
+  }
 }
 
 app.post("/api/auth/migrate-legacy", async (req, res) => {
@@ -1252,6 +1746,7 @@ async function requireFirebaseAuth(req: express.Request, res: express.Response, 
     ...decodedToken,
     profile: userData
   };
+  (req as any).idToken = idToken;
   next();
 }
 
@@ -1336,6 +1831,197 @@ app.get("/api/sunat/:number", requireFirebaseAuth, async (req, res) => {
     success: false,
     error: 'El número ingresado debe ser RUC (11 dígitos) o DNI (8 dígitos).'
   });
+});
+
+// License email notification endpoints (owner-only status/test + deduplicated stage trigger)
+function isVerifiedLicenseOwnerRequest(req: express.Request): boolean {
+  const caller = (req as any).user;
+  const email = String(caller?.email || '').trim().toLowerCase();
+  return email === LICENSE_OWNER_EMAIL && caller?.email_verified === true;
+}
+
+app.get('/api/license/notify-status', requireFirebaseAuth, async (req, res) => {
+  if (!isVerifiedLicenseOwnerRequest(req)) {
+    return res.status(403).json({
+      success: false,
+      error: 'Solo la cuenta propietaria verificada puede consultar el estado de notificaciones.'
+    });
+  }
+
+  const providerInfo = getEmailProviderInfo();
+  const docRes = await readLicenseDocServerOrRest((req as any).idToken);
+  const licData = docRes?.data || {};
+  const alertsMap =
+    licData.alertsSent && typeof licData.alertsSent === 'object' ? licData.alertsSent : {};
+  const mergedAlerts: Record<string, string> = {};
+  for (const [k, v] of Object.entries(alertsMap)) {
+    if (typeof v === 'string') mergedAlerts[k] = v;
+  }
+  for (const [k, v] of inMemorySentAlerts.entries()) {
+    if (!mergedAlerts[k]) mergedAlerts[k] = v;
+  }
+
+  return res.json({
+    success: true,
+    recipientEmail: getLicenseAlertRecipient(),
+    providerConfigured: providerInfo.configured,
+    provider: providerInfo.provider,
+    alertsSent: mergedAlerts
+  });
+});
+
+app.post('/api/license/test-email', requireFirebaseAuth, async (req, res) => {
+  if (!isVerifiedLicenseOwnerRequest(req)) {
+    return res.status(403).json({
+      success: false,
+      error: 'Solo la cuenta propietaria verificada puede enviar correos de prueba.'
+    });
+  }
+
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const key = `test-email:${clientIp}`;
+  const now = Date.now();
+  let rateRec = testEmailRateLimitMap.get(key);
+  if (!rateRec || now > rateRec.resetTime) {
+    rateRec = { count: 1, resetTime: now + 5 * 60 * 1000 };
+    testEmailRateLimitMap.set(key, rateRec);
+  } else {
+    rateRec.count++;
+    if (rateRec.count > 5) {
+      return res.status(429).json({
+        success: false,
+        error: 'Límite temporal alcanzado (máximo 5 pruebas cada 5 minutos).'
+      });
+    }
+  }
+
+  const providerInfo = getEmailProviderInfo();
+  if (!providerInfo.configured) {
+    return res.status(503).json({
+      success: false,
+      configured: false,
+      error:
+        'Aún no se han configurado credenciales de correo en el servidor (GMAIL_USER + GMAIL_APP_PASSWORD o RESEND_API_KEY).'
+    });
+  }
+
+  const recipient = getLicenseAlertRecipient();
+  try {
+    const nowStr = new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' });
+    await sendLicenseAlertEmail({
+      to: recipient,
+      subject: '[Control Almacén] Prueba de notificación de licencia',
+      text: `Correo de prueba enviado correctamente el ${nowStr} hacia ${recipient}. Las alertas reales solo se enviarán una vez por etapa (7 días antes, al vencer / período de gracia, y al expirar).`,
+      html: `
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 20px; border: 1px solid #d8d3c7; border-radius: 10px; background: #faf9f6; color: #1c2b33;">
+          <h2 style="margin: 0 0 8px 0; font-size: 16px;">Prueba de notificación de licencia</h2>
+          <p style="margin: 0 0 10px 0; font-size: 13px; color: #334155;">
+            El envío de alertas hacia <strong>${escapeHtml(recipient)}</strong> está funcionando correctamente (${escapeHtml(nowStr)}).
+          </p>
+          <p style="margin: 0; font-size: 12px; color: #64748b;">
+            Solo recibirás 1 correo por etapa: 7 días antes, al alcanzar el vencimiento / gracia y al quedar vencida (sin envíos diarios).
+          </p>
+        </div>
+      `
+    });
+
+    return res.json({
+      success: true,
+      recipientEmail: recipient,
+      provider: providerInfo.provider,
+      message: `Correo de prueba enviado a ${recipient}.`
+    });
+  } catch (err: any) {
+    console.error('Error enviando correo de prueba de licencia:', err?.message || err);
+    return res.status(502).json({
+      success: false,
+      error: `No se pudo enviar el correo de prueba: ${err?.message || 'error del proveedor'}`
+    });
+  }
+});
+
+app.post('/api/license/check-notify', async (req, res) => {
+  const authHeader = req.headers['authorization'];
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ success: false, error: 'Se requiere token Bearer.' });
+  }
+  const idToken = authHeader.split('Bearer ')[1]?.trim();
+  if (!idToken) {
+    return res.status(401).json({ success: false, error: 'Token Bearer inválido.' });
+  }
+
+  let decodedToken: any;
+  try {
+    decodedToken = await getAdminAuth().verifyIdToken(idToken, false);
+  } catch (err: any) {
+    const errorMsg = String(err?.message || '');
+    if (errorMsg.includes('identitytoolkit.googleapis.com') || err?.code === 'auth/internal-error') {
+      try {
+        const parts = idToken.split('.');
+        if (parts.length === 3) {
+          const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
+          const nowSec = Math.floor(Date.now() / 1000);
+          if (
+            payload.exp &&
+            payload.exp > nowSec &&
+            (payload.aud === firebaseConfig.projectId || payload.iss?.includes(firebaseConfig.projectId))
+          ) {
+            decodedToken = payload;
+          }
+        }
+      } catch {}
+    }
+  }
+
+  if (!decodedToken) {
+    return res.status(401).json({ success: false, error: 'Token inválido o vencido.' });
+  }
+
+  const now = Date.now();
+  if (now - lastCheckNotifyRunAt < 60000) {
+    return res.json({ success: true, throttled: true, notified: false });
+  }
+  lastCheckNotifyRunAt = now;
+
+  const callerEmail = String(decodedToken?.email || '').trim().toLowerCase();
+  const isVerifiedOwner = callerEmail === LICENSE_OWNER_EMAIL && decodedToken?.email_verified === true;
+
+  try {
+    const result = await evaluateAndSendLicenseStageAlert({
+      callerIdToken: idToken,
+      isVerifiedOwner
+    });
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('Error en /api/license/check-notify:', err?.message || err);
+    return res.status(500).json({ success: false, error: 'Error evaluando alerta de licencia.' });
+  }
+});
+
+app.post('/api/license/cron-notify', async (req, res) => {
+  const configuredSecret = (process.env.LICENSE_CRON_SECRET || '').trim();
+  if (!configuredSecret) {
+    return res.status(503).json({ success: false, error: 'LICENSE_CRON_SECRET no configurado.' });
+  }
+
+  const providedSecret = String(req.headers['x-cron-secret'] || '').trim();
+  if (!providedSecret) {
+    return res.status(401).json({ success: false, error: 'Falta X-Cron-Secret.' });
+  }
+
+  const expectedHash = crypto.createHash('sha256').update(configuredSecret).digest();
+  const providedHash = crypto.createHash('sha256').update(providedSecret).digest();
+  if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
+    return res.status(401).json({ success: false, error: 'Secreto inválido.' });
+  }
+
+  try {
+    const result = await evaluateAndSendLicenseStageAlert({});
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('Error en /api/license/cron-notify:', err?.message || err);
+    return res.status(500).json({ success: false, error: 'Error ejecutando cron de licencia.' });
+  }
 });
 
 // Server startup

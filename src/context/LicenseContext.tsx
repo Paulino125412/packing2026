@@ -88,6 +88,7 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isEmailVerified, setIsEmailVerified] = useState<boolean>(() => Boolean(auth.currentUser?.emailVerified));
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const lastNotifiedTriggerRef = React.useRef<string | null>(null);
 
   const userEmail = (currentUser?.email || '').trim().toLowerCase();
   const isOwner = userEmail === LICENSE_OWNER_EMAIL;
@@ -146,6 +147,60 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
       } catch {}
     };
   }, [currentUser?.id, currentUser?.email]);
+
+  // Trigger server-side staged email alert (max 1 per stage/cycle) when entering <=7d, grace, or expired
+  useEffect(() => {
+    if (!currentUser || getLocalMode() || !hasLicenseDoc || !rawLicense) return;
+    const validUntil = parseTimestampToDate(rawLicense.validUntil);
+    if (!validUntil) return;
+
+    const validMs = validUntil.getTime();
+    const graceDaysVal =
+      typeof rawLicense.graceDays === 'number' && rawLicense.graceDays >= 0
+        ? rawLicense.graceDays
+        : DEFAULT_GRACE_DAYS;
+    const diffMs = validMs - nowMs;
+    const graceEndsMs = validMs + graceDaysVal * MS_PER_DAY;
+
+    let stage: string | null = null;
+    if (diffMs > 0 && diffMs <= 7 * MS_PER_DAY) stage = 'upcoming_7d';
+    else if (diffMs <= 0 && nowMs <= graceEndsMs) stage = 'grace_or_due';
+    else if (nowMs > graceEndsMs) stage = 'expired_readonly';
+
+    if (!stage) return;
+
+    const cycleKey = `${validUntil.toISOString().slice(0, 10)}__${stage}`;
+    const alreadyInDoc =
+      rawLicense.alertsSent &&
+      typeof rawLicense.alertsSent === 'object' &&
+      typeof rawLicense.alertsSent[cycleKey] === 'string';
+
+    if (alreadyInDoc || lastNotifiedTriggerRef.current === cycleKey) return;
+    lastNotifiedTriggerRef.current = cycleKey;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const fbUser = auth.currentUser;
+        if (!fbUser) return;
+        const idToken = await fbUser.getIdToken();
+        if (cancelled) return;
+        await fetch('/api/license/check-notify', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            'Content-Type': 'application/json'
+          }
+        });
+      } catch {
+        // Silent best-effort check; avoids interrupting normal app flow
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, hasLicenseDoc, rawLicense, nowMs]);
 
   const computed = useMemo(() => {
     if (!hasLicenseDoc || !rawLicense) {
