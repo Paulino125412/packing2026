@@ -34,6 +34,8 @@ import {
   Key,
   ShieldCheck,
   ShieldAlert,
+  AlertTriangle,
+  Mail,
   ChevronDown
 } from 'lucide-react';
 
@@ -42,7 +44,7 @@ import PackingListForm from './components/PackingListForm';
 import AlertBanner from './components/AlertBanner';
 import { useToast } from './context/ToastContext';
 import { useAuth } from './context/AuthContext';
-import { useLicense } from './context/LicenseContext';
+import { useLicense, LICENSE_OWNER_EMAIL } from './context/LicenseContext';
 import LoginScreen from './components/LoginScreen';
 import ChangePasswordModal from './components/ChangePasswordModal';
 
@@ -76,6 +78,22 @@ export default function App() {
     isReadOnly: isLicenseReadOnly
   } = useLicense();
   const [dismissedInfoLicenseBanner, setDismissedInfoLicenseBanner] = useState(false);
+  const [dismissedLicenseModalKey, setDismissedLicenseModalKey] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem('wms_license_modal_dismissed');
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    if (!authLoading && !currentUser) {
+      setDismissedLicenseModalKey(null);
+      try {
+        sessionStorage.removeItem('wms_license_modal_dismissed');
+      } catch {}
+    }
+  }, [authLoading, currentUser]);
+  const resolvedLicenseContact = (licenseContactInfo || '').trim() || LICENSE_OWNER_EMAIL;
   const userEmail = (currentUser?.email || '').trim().toLowerCase();
   const isSuperAdmin = userEmail === 'paulcalebfs123@gmail.com';
   const userRole = (currentUser?.role || '').trim().toLowerCase();
@@ -1606,8 +1624,13 @@ export default function App() {
 
         {/* Content Body Wrapper */}
         <main className="flex-1 min-h-0 p-5 sm:p-7 overflow-y-auto space-y-5 transition-all">
-          {/* Admin-only License Control Strip (shown only to owner when enforced = false) */}
-          {!isLocal && isLicenseOwner && hasLicenseDoc && !licenseEnforced && !dismissedInfoLicenseBanner && (
+          {/* Admin-only License Control Strip (shown to owner when enforced = false and more than 7 days remain) */}
+          {!isLocal &&
+            isLicenseOwner &&
+            hasLicenseDoc &&
+            !licenseEnforced &&
+            !dismissedInfoLicenseBanner &&
+            (licenseDaysRemaining === null || licenseDaysRemaining > 7) && (
             <section
               id="license-info-banner"
               aria-label="Resumen de licencia para administrador"
@@ -1691,17 +1714,33 @@ export default function App() {
             </section>
           )}
 
-          {!isLocal && hasLicenseDoc && licenseEnforced && licenseState === 'active' && licenseDaysRemaining !== null && licenseDaysRemaining <= 7 && (
+          {!isLocal &&
+            hasLicenseDoc &&
+            licenseState === 'active' &&
+            licenseDaysRemaining !== null &&
+            licenseDaysRemaining >= 0 &&
+            licenseDaysRemaining <= 7 && (
             <AlertBanner
               type="warning"
               id="license-expiring-banner"
-              title={`Licencia próxima a vencer (${licenseDaysRemaining === 0 ? 'vence hoy' : `quedan ${licenseDaysRemaining} día(s)`})`}
+              title={`Licencia próxima a vencer (${
+                licenseDaysRemaining === 0
+                  ? 'vence hoy'
+                  : licenseDaysRemaining === 1
+                  ? 'falta 1 día'
+                  : `faltan ${licenseDaysRemaining} días`
+              })`}
               message={
                 <div className="space-y-1">
                   <p>
                     La licencia de uso vence el{' '}
                     <strong>{licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : ''}</strong>.
-                    {licenseContactInfo ? ` Información para renovación: ${licenseContactInfo}` : ''}
+                    {licenseEnforced
+                      ? ' Si no se renueva a tiempo, al vencer y terminar el período de gracia no podrás realizar cambios en el sistema.'
+                      : ' Si se activa el control tras el vencimiento, no podrás realizar cambios en el sistema.'}
+                  </p>
+                  <p className="font-semibold">
+                    Comunícate con el correo: <span className="font-mono">{resolvedLicenseContact}</span>
                   </p>
                 </div>
               }
@@ -1713,24 +1752,44 @@ export default function App() {
             />
           )}
 
-          {!isLocal && hasLicenseDoc && licenseEnforced && licenseState === 'grace' && (
+          {!isLocal &&
+            hasLicenseDoc &&
+            ((licenseEnforced && licenseState === 'grace') ||
+              (!licenseEnforced && licenseDaysRemaining !== null && licenseDaysRemaining < 0)) && (
             <AlertBanner
-              type="warning"
+              type="error"
               id="license-grace-banner"
-              title={`Período de gracia activo (${licenseGraceDaysRemaining ?? licenseGraceDays} día(s) restante(s))`}
+              className="border-red-500/60 bg-red-500/15"
+              title={
+                licenseEnforced
+                  ? `Licencia vencida — Período de gracia (${
+                      (licenseGraceDaysRemaining ?? licenseGraceDays) === 1
+                        ? 'queda 1 día'
+                        : `quedan ${licenseGraceDaysRemaining ?? licenseGraceDays} días`
+                    })`
+                  : `Licencia vencida (${licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : 'fecha cumplida'})`
+              }
               message={
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <p>
-                    Tu licencia venció el{' '}
+                    La licencia venció el{' '}
                     <strong>{licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : ''}</strong>.
-                    El sistema sigue funcionando normalmente durante los{' '}
-                    <strong>{licenseGraceDays}</strong> días de gracia; al finalizar pasará a modo solo lectura.
+                    {licenseEnforced ? (
+                      <>
+                        {' '}
+                        Estás dentro de los <strong>{licenseGraceDays}</strong> días de gracia; si no se renueva,
+                        al finalizar pasarás a solo lectura y <strong>no podrás realizar cambios</strong>.
+                      </>
+                    ) : (
+                      <>
+                        {' '}
+                        La fecha de vigencia ya expiró; si se aplica el bloqueo de licencia no podrás realizar cambios.
+                      </>
+                    )}
                   </p>
-                  {licenseContactInfo && (
-                    <p className="font-semibold">
-                      Datos de pago / contacto: <span className="font-mono">{licenseContactInfo}</span>
-                    </p>
-                  )}
+                  <div className="px-2.5 py-1.5 rounded bg-red-100/80 dark:bg-red-950/60 border border-red-300/60 dark:border-red-800/60 font-semibold">
+                    Comunícate con el correo: <span className="font-mono">{resolvedLicenseContact}</span>
+                  </div>
                 </div>
               }
               action={
@@ -1745,19 +1804,18 @@ export default function App() {
             <AlertBanner
               type="error"
               id="license-readonly-banner"
-              title={isLicenseOwner ? 'Licencia vencida — Empresa en modo solo lectura' : 'Licencia vencida — Modo solo lectura'}
+              className="border-red-500/60 bg-red-500/15"
+              title={isLicenseOwner ? 'Licencia vencida — Empresa en modo solo lectura' : 'Licencia vencida — No podrás realizar cambios'}
               message={
                 <div className="space-y-1.5">
                   <p>
                     {isLicenseOwner
                       ? 'La licencia superó la fecha de vigencia y el período de gracia. Los usuarios de la empresa solo pueden consultar, imprimir y exportar; tu cuenta de dueño permanece habilitada para renovarla.'
-                      : 'La licencia del sistema venció y superó el período de gracia. Se deshabilitaron las opciones de crear, editar, anular y eliminar; aún puedes consultar registros, imprimir y exportar a PDF/Excel.'}
+                      : 'La licencia del sistema venció y superó el período de gracia. No podrás realizar cambios (crear, editar, anular ni eliminar); solo puedes consultar registros, imprimir y exportar a PDF/Excel.'}
                   </p>
-                  {licenseContactInfo && (
-                    <div className="px-2.5 py-1.5 rounded bg-red-100/80 dark:bg-red-950/60 border border-red-300/60 dark:border-red-800/60 font-semibold">
-                      Contacto / Pago para renovación: <span className="font-mono">{licenseContactInfo}</span>
-                    </div>
-                  )}
+                  <div className="px-2.5 py-1.5 rounded bg-red-100/80 dark:bg-red-950/60 border border-red-300/60 dark:border-red-800/60 font-semibold">
+                    Comunícate con el correo para renovar: <span className="font-mono">{resolvedLicenseContact}</span>
+                  </div>
                 </div>
               }
               action={
@@ -2021,6 +2079,212 @@ export default function App() {
           isForced={mustChangePassword}
         />
       )}
+
+      {/* Ventana emergente de licencia al iniciar sesión (<=7 días antes, período de gracia o vencida) */}
+      {(() => {
+        if (isLocal || !hasLicenseDoc || !currentUser) return null;
+
+        let stage: 'upcoming_7d' | 'grace' | 'overdue_info' | 'readonly' | null = null;
+        if (licenseEnforced && licenseState === 'readonly') {
+          stage = 'readonly';
+        } else if (licenseEnforced && licenseState === 'grace') {
+          stage = 'grace';
+        } else if (!licenseEnforced && licenseDaysRemaining !== null && licenseDaysRemaining < 0) {
+          stage = 'overdue_info';
+        } else if (
+          licenseState === 'active' &&
+          licenseDaysRemaining !== null &&
+          licenseDaysRemaining >= 0 &&
+          licenseDaysRemaining <= 7
+        ) {
+          stage = 'upcoming_7d';
+        }
+
+        if (!stage) return null;
+
+        const modalKey =
+          stage === 'readonly'
+            ? `${currentUser.id}:readonly`
+            : stage === 'grace'
+            ? `${currentUser.id}:grace:${licenseGraceDaysRemaining ?? licenseGraceDays}`
+            : stage === 'overdue_info'
+            ? `${currentUser.id}:overdue:${Math.abs(licenseDaysRemaining ?? 0)}`
+            : `${currentUser.id}:upcoming:${licenseDaysRemaining}`;
+
+        if (dismissedLicenseModalKey === modalKey) return null;
+
+        const isRedAlert = stage === 'readonly' || stage === 'grace' || stage === 'overdue_info';
+        const validDateText = licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : '';
+        const graceRem = licenseGraceDaysRemaining ?? licenseGraceDays;
+
+        const title =
+          stage === 'readonly'
+            ? isLicenseOwner
+              ? 'Licencia vencida (Solo lectura)'
+              : 'Licencia vencida — No podrás realizar cambios'
+            : stage === 'grace'
+            ? `Licencia vencida — Queda${graceRem === 1 ? '' : 'n'} ${graceRem} día${graceRem === 1 ? '' : 's'} de gracia`
+            : stage === 'overdue_info'
+            ? 'Licencia vencida'
+            : licenseDaysRemaining === 0
+            ? '¡La licencia vence hoy!'
+            : licenseDaysRemaining === 1
+            ? 'Falta 1 día para vencerse la licencia'
+            : `Faltan ${licenseDaysRemaining} días para vencerse la licencia`;
+
+        const subtitle = isRedAlert ? 'ADVERTENCIA URGENTE DE LICENCIA' : 'AVISO DE PRÓXIMO VENCIMIENTO';
+
+        const dismissModal = () => {
+          setDismissedLicenseModalKey(modalKey);
+          try {
+            sessionStorage.setItem('wms_license_modal_dismissed', modalKey);
+          } catch {}
+        };
+
+        return (
+          <div
+            id="license-alert-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="license-alert-modal-title"
+            className="fixed inset-0 bg-black/65 dark:bg-app-bg/85 backdrop-blur-xs flex items-center justify-center p-4 z-50 no-print"
+          >
+            <div
+              className={`bg-app-surface border-2 rounded-xl w-full max-w-md shadow-2xl overflow-hidden text-app-text ${
+                isRedAlert ? 'border-red-500/70' : 'border-amber-500/70'
+              }`}
+            >
+              <div
+                className={`p-5 border-b flex items-start gap-3.5 ${
+                  isRedAlert
+                    ? 'bg-red-500/15 border-red-500/30'
+                    : 'bg-amber-500/15 border-amber-500/30'
+                }`}
+              >
+                <div
+                  className={`p-2.5 rounded-lg shrink-0 border ${
+                    isRedAlert
+                      ? 'bg-red-500/20 text-red-600 dark:text-red-400 border-red-500/30'
+                      : 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                  }`}
+                >
+                  {isRedAlert ? <ShieldAlert size={22} /> : <AlertTriangle size={22} />}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p
+                    className={`text-[10px] font-bold uppercase tracking-widest ${
+                      isRedAlert
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {subtitle}
+                  </p>
+                  <h4
+                    id="license-alert-modal-title"
+                    className="text-sm font-extrabold text-app-text mt-0.5 leading-snug"
+                  >
+                    {title}
+                  </h4>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs leading-relaxed">
+                {stage === 'upcoming_7d' && (
+                  <p className="text-app-text/90 font-medium">
+                    {licenseDaysRemaining === 0 ? (
+                      <>
+                        Tu licencia de uso vence <strong>hoy ({validDateText})</strong>.
+                      </>
+                    ) : (
+                      <>
+                        Falta{licenseDaysRemaining === 1 ? '' : 'n'}{' '}
+                        <strong>
+                          {licenseDaysRemaining} día{licenseDaysRemaining === 1 ? '' : 's'}
+                        </strong>{' '}
+                        para que venza la licencia (vencimiento: <strong>{validDateText}</strong>).
+                      </>
+                    )}{' '}
+                    Si no se renueva a tiempo, al vencer no podrás realizar cambios en el sistema (solo consulta e
+                    impresión).
+                  </p>
+                )}
+
+                {stage === 'grace' && (
+                  <p className="text-app-text/90 font-medium">
+                    La licencia venció el <strong>{validDateText}</strong>. Te encuentras dentro de los{' '}
+                    <strong>{licenseGraceDays}</strong> días de gracia (quedan{' '}
+                    <strong>
+                      {graceRem} día{graceRem === 1 ? '' : 's'}
+                    </strong>
+                    ). Si no se renueva antes de finalizar el período de gracia,{' '}
+                    <strong>no podrás realizar cambios</strong> y el sistema pasará a solo lectura.
+                  </p>
+                )}
+
+                {stage === 'overdue_info' && (
+                  <p className="text-app-text/90 font-medium">
+                    La fecha de vigencia de la licencia ya venció el <strong>{validDateText}</strong>. Al aplicarse el
+                    control de expiración <strong>no podrás realizar cambios</strong> en el sistema.
+                  </p>
+                )}
+
+                {stage === 'readonly' && (
+                  <p className="text-app-text/90 font-medium">
+                    {isLicenseOwner
+                      ? `La licencia venció (${validDateText}) y terminó el período de gracia. Los usuarios de la empresa están bloqueados en modo solo lectura; tu cuenta propietaria puede extender la vigencia ahora.`
+                      : `La licencia venció (${validDateText}) y superó el período de gracia. Ya no podrás realizar cambios (crear, editar, anular ni eliminar); solo puedes consultar, imprimir y exportar.`}
+                  </p>
+                )}
+
+                <div
+                  className={`rounded-lg p-3 border flex items-start gap-2.5 ${
+                    isRedAlert
+                      ? 'bg-red-500/10 border-red-500/40 text-red-900 dark:text-red-200'
+                      : 'bg-amber-500/10 border-amber-500/40 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  <Mail size={16} className="shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider opacity-80">
+                      Comunícate con el correo para renovar:
+                    </span>
+                    <span className="font-mono font-bold text-xs break-all select-all">
+                      {resolvedLicenseContact}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-app-bg/60 px-5 py-3.5 border-t border-app-border flex items-center justify-end gap-2.5">
+                {isLicenseOwner && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissModal();
+                      handleTabChange('license');
+                    }}
+                    className="px-4 py-2 rounded-lg bg-app-primary hover:bg-app-primary/90 text-white text-xs font-bold transition cursor-pointer"
+                  >
+                    Ir a Licencia
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={dismissModal}
+                  className={`px-4 py-2 rounded-lg text-white text-xs font-bold transition cursor-pointer ${
+                    isRedAlert
+                      ? 'bg-red-600 hover:bg-red-700'
+                      : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
+                >
+                  Entendido
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

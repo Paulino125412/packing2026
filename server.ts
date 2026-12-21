@@ -1638,36 +1638,11 @@ async function requireFirebaseAuth(req: express.Request, res: express.Response, 
   try {
     decodedToken = await getAdminAuth().verifyIdToken(idToken, false);
   } catch (err: any) {
-    const errorMsg = String(err?.message || '');
-    // Si la llamada al SDK falla por la API de identitytoolkit en el proyecto de infraestructura
-    if (errorMsg.includes('identitytoolkit.googleapis.com') || err?.code === 'auth/internal-error') {
-      try {
-        const parts = idToken.split('.');
-        if (parts.length === 3) {
-          const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
-          const nowSec = Math.floor(Date.now() / 1000);
-          if (payload.exp && payload.exp > nowSec && (payload.aud === firebaseConfig.projectId || payload.iss?.includes(firebaseConfig.projectId))) {
-            decodedToken = {
-              uid: payload.user_id || payload.sub,
-              email: payload.email,
-              name: payload.name,
-              admin: payload.admin === true,
-              ...payload
-            };
-          }
-        }
-      } catch (fallbackErr) {
-        console.error('Error parseando token fallback:', fallbackErr);
-      }
-    }
-
-    if (!decodedToken) {
-      console.error('Error verificando token de Firebase:', err?.message || err);
-      return res.status(401).json({
-        success: false,
-        error: 'Token de autenticación inválido o vencido.'
-      });
-    }
+    console.error('Error verificando token de Firebase:', err?.message || err);
+    return res.status(401).json({
+      success: false,
+      error: 'Token de autenticación inválido o vencido.'
+    });
   }
 
   const tokenEmail = (decodedToken?.email || '').toLowerCase().trim();
@@ -1954,26 +1929,7 @@ app.post('/api/license/check-notify', async (req, res) => {
   try {
     decodedToken = await getAdminAuth().verifyIdToken(idToken, false);
   } catch (err: any) {
-    const errorMsg = String(err?.message || '');
-    if (errorMsg.includes('identitytoolkit.googleapis.com') || err?.code === 'auth/internal-error') {
-      try {
-        const parts = idToken.split('.');
-        if (parts.length === 3) {
-          const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
-          const nowSec = Math.floor(Date.now() / 1000);
-          if (
-            payload.exp &&
-            payload.exp > nowSec &&
-            (payload.aud === firebaseConfig.projectId || payload.iss?.includes(firebaseConfig.projectId))
-          ) {
-            decodedToken = payload;
-          }
-        }
-      } catch {}
-    }
-  }
-
-  if (!decodedToken) {
+    console.error('Error verificando token de Firebase en /api/license/check-notify:', err?.message || err);
     return res.status(401).json({ success: false, error: 'Token inválido o vencido.' });
   }
 
