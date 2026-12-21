@@ -1624,13 +1624,8 @@ export default function App() {
 
         {/* Content Body Wrapper */}
         <main className="flex-1 min-h-0 p-5 sm:p-7 overflow-y-auto space-y-5 transition-all">
-          {/* Admin-only License Control Strip (shown to owner when enforced = false and more than 7 days remain) */}
-          {!isLocal &&
-            isLicenseOwner &&
-            hasLicenseDoc &&
-            !licenseEnforced &&
-            !dismissedInfoLicenseBanner &&
-            (licenseDaysRemaining === null || licenseDaysRemaining > 7) && (
+          {/* Admin-only License Control Strip (shown only to owner when enforced = false) */}
+          {!isLocal && isLicenseOwner && hasLicenseDoc && !licenseEnforced && !dismissedInfoLicenseBanner && (
             <section
               id="license-info-banner"
               aria-label="Resumen de licencia para administrador"
@@ -1716,6 +1711,7 @@ export default function App() {
 
           {!isLocal &&
             hasLicenseDoc &&
+            licenseEnforced &&
             licenseState === 'active' &&
             licenseDaysRemaining !== null &&
             licenseDaysRemaining >= 0 &&
@@ -1735,9 +1731,7 @@ export default function App() {
                   <p>
                     La licencia de uso vence el{' '}
                     <strong>{licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : ''}</strong>.
-                    {licenseEnforced
-                      ? ' Si no se renueva a tiempo, al vencer y terminar el período de gracia no podrás realizar cambios en el sistema.'
-                      : ' Si se activa el control tras el vencimiento, no podrás realizar cambios en el sistema.'}
+                    Si no se renueva a tiempo, al vencer y terminar el período de gracia no podrás realizar cambios en el sistema.
                   </p>
                   <p className="font-semibold">
                     Comunícate con el correo: <span className="font-mono">{resolvedLicenseContact}</span>
@@ -1752,40 +1746,23 @@ export default function App() {
             />
           )}
 
-          {!isLocal &&
-            hasLicenseDoc &&
-            ((licenseEnforced && licenseState === 'grace') ||
-              (!licenseEnforced && licenseDaysRemaining !== null && licenseDaysRemaining < 0)) && (
+          {!isLocal && hasLicenseDoc && licenseEnforced && licenseState === 'grace' && (
             <AlertBanner
               type="error"
               id="license-grace-banner"
               className="border-red-500/60 bg-red-500/15"
-              title={
-                licenseEnforced
-                  ? `Licencia vencida — Período de gracia (${
-                      (licenseGraceDaysRemaining ?? licenseGraceDays) === 1
-                        ? 'queda 1 día'
-                        : `quedan ${licenseGraceDaysRemaining ?? licenseGraceDays} días`
-                    })`
-                  : `Licencia vencida (${licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : 'fecha cumplida'})`
-              }
+              title={`Licencia vencida — Período de gracia (${
+                (licenseGraceDaysRemaining ?? licenseGraceDays) === 1
+                  ? 'queda 1 día'
+                  : `quedan ${licenseGraceDaysRemaining ?? licenseGraceDays} días`
+              })`}
               message={
                 <div className="space-y-1.5">
                   <p>
                     La licencia venció el{' '}
                     <strong>{licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : ''}</strong>.
-                    {licenseEnforced ? (
-                      <>
-                        {' '}
-                        Estás dentro de los <strong>{licenseGraceDays}</strong> días de gracia; si no se renueva,
-                        al finalizar pasarás a solo lectura y <strong>no podrás realizar cambios</strong>.
-                      </>
-                    ) : (
-                      <>
-                        {' '}
-                        La fecha de vigencia ya expiró; si se aplica el bloqueo de licencia no podrás realizar cambios.
-                      </>
-                    )}
+                    Estás dentro de los <strong>{licenseGraceDays}</strong> días de gracia; si no se renueva,
+                    al finalizar pasarás a solo lectura y <strong>no podrás realizar cambios</strong>.
                   </p>
                   <div className="px-2.5 py-1.5 rounded bg-red-100/80 dark:bg-red-950/60 border border-red-300/60 dark:border-red-800/60 font-semibold">
                     Comunícate con el correo: <span className="font-mono">{resolvedLicenseContact}</span>
@@ -2080,17 +2057,15 @@ export default function App() {
         />
       )}
 
-      {/* Ventana emergente de licencia al iniciar sesión (<=7 días antes, período de gracia o vencida) */}
+      {/* Ventana emergente de licencia al iniciar sesión (solo con enforced === true) */}
       {(() => {
-        if (isLocal || !hasLicenseDoc || !currentUser) return null;
+        if (isLocal || !hasLicenseDoc || !currentUser || !licenseEnforced) return null;
 
-        let stage: 'upcoming_7d' | 'grace' | 'overdue_info' | 'readonly' | null = null;
-        if (licenseEnforced && licenseState === 'readonly') {
+        let stage: 'upcoming_7d' | 'grace' | 'readonly' | null = null;
+        if (licenseState === 'readonly') {
           stage = 'readonly';
-        } else if (licenseEnforced && licenseState === 'grace') {
+        } else if (licenseState === 'grace') {
           stage = 'grace';
-        } else if (!licenseEnforced && licenseDaysRemaining !== null && licenseDaysRemaining < 0) {
-          stage = 'overdue_info';
         } else if (
           licenseState === 'active' &&
           licenseDaysRemaining !== null &&
@@ -2107,13 +2082,11 @@ export default function App() {
             ? `${currentUser.id}:readonly`
             : stage === 'grace'
             ? `${currentUser.id}:grace:${licenseGraceDaysRemaining ?? licenseGraceDays}`
-            : stage === 'overdue_info'
-            ? `${currentUser.id}:overdue:${Math.abs(licenseDaysRemaining ?? 0)}`
             : `${currentUser.id}:upcoming:${licenseDaysRemaining}`;
 
         if (dismissedLicenseModalKey === modalKey) return null;
 
-        const isRedAlert = stage === 'readonly' || stage === 'grace' || stage === 'overdue_info';
+        const isRedAlert = stage === 'readonly' || stage === 'grace';
         const validDateText = licenseValidUntil ? licenseValidUntil.toLocaleDateString('es-PE') : '';
         const graceRem = licenseGraceDaysRemaining ?? licenseGraceDays;
 
@@ -2124,8 +2097,6 @@ export default function App() {
               : 'Licencia vencida — No podrás realizar cambios'
             : stage === 'grace'
             ? `Licencia vencida — Queda${graceRem === 1 ? '' : 'n'} ${graceRem} día${graceRem === 1 ? '' : 's'} de gracia`
-            : stage === 'overdue_info'
-            ? 'Licencia vencida'
             : licenseDaysRemaining === 0
             ? '¡La licencia vence hoy!'
             : licenseDaysRemaining === 1
@@ -2219,13 +2190,6 @@ export default function App() {
                     </strong>
                     ). Si no se renueva antes de finalizar el período de gracia,{' '}
                     <strong>no podrás realizar cambios</strong> y el sistema pasará a solo lectura.
-                  </p>
-                )}
-
-                {stage === 'overdue_info' && (
-                  <p className="text-app-text/90 font-medium">
-                    La fecha de vigencia de la licencia ya venció el <strong>{validDateText}</strong>. Al aplicarse el
-                    control de expiración <strong>no podrás realizar cambios</strong> en el sistema.
                   </p>
                 )}
 
